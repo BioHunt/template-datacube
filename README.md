@@ -6,6 +6,7 @@
 * `figures` Figures created along the way and used for the presentation are stored here.
 * `outputs` Folder where the final notebook is saving results and figures. 
 * `data` Shared dataset can be shared here. Here we added low resolution (1h) and high resolution (5min) track points of Ianos as csv.  
+* `dashboard` Static web dashboard to explore the notebook products in the browser (map, level plots, 3D cube, vertical sections). See [Interactive dashboard](#interactive-dashboard).
 
 *DISCLAIMER*: A good part of the code was made using AI tools which provided a python code that we checked for accuracy and scientific validity.
 
@@ -53,10 +54,42 @@ Physical and biogeochemical variables were obtained from the ESA-funded project 
 - The use of AI tools helped obtain faster results but still needs some fine tuning and supervision to what concerns generating outputs (both code and visualization)
 - The analysis of additional variables available in the datacube would provide a more comprehensive assessment of the interplay between Medicane occurrence and upper-ocean dynamics, enhancing our understanding of the physical and biogeochemical processes involved.
 
+## Interactive dashboard
+
+The `dashboard` folder contains a static web app (plain HTML/JavaScript, no build step, no server-side code) to explore the 4DMED-Sea fields along the storm track. It reads the products that Section 1.4 of the notebook writes to `outputs/<storm>/`.
+
+### Run it
+
+```bash
+# 1. convert the notebook products of a storm into the files read by the browser
+#    (needs xarray, netcdf4, pandas; all in environment.yml)
+python dashboard/export_data.py outputs/ianos
+
+# 2. serve the folder and open http://localhost:8000
+python -m http.server -d dashboard 8000
+```
+
+Optional: `python dashboard/export_cube.py outputs/ianos` downloads every depth level (3–150 m) from the remote datacube (a few GB of transfer) and enables a movable depth slice in the 3D view. Exporting a second storm (`python dashboard/export_data.py outputs/<storm>`) adds a storm selector to the header.
+
+### The interface
+
+| Area | What it shows | How to use it |
+|---|---|---|
+| **Layers** (left panel) | Variables (temperature, salinity, density, chlorophyll, geostrophic speed), the depth levels, value or change since the first date, the averaging box (1, 9 or 25 pixels) and the selected pixel | Tick a variable to add it to the level plots and sections; click its name to show it on the map |
+| **Map** tab | The selected 4DMED field over OpenStreetMap, the storm track, the storm position (cross), the selected pixel and its averaging box | Click to select the nearest track pixel; the status bar gives the value under the cursor |
+| **Level plots** tab | One small map per selected variable and depth level | Compare variables and depths side by side for the same date |
+| **3D cube** tab | The exported depth levels (3–100 m) as stacked layers, with the along-track section as a vertical curtain; the mixed-layer depth, the storm position and the pixels crossed that day are drawn on the section | Drag to rotate, scroll to zoom, click the section to select a pixel; sliders set layer opacity and vertical stretch |
+| **Vertical sections** (right panel) | Three sections per variable: along the track on the selected date, time evolution at the selected pixel, and along the track with each profile taken on its passage day | White solid line = mixed-layer depth; white dotted line (chlorophyll) = deep chlorophyll maximum |
+| **Bottom bar** | A player for the 4DMED date and a player for the track time | Play or drag; when locked, the date follows the storm along its track |
+
+All views are linked: changing the date, the track time, the pixel or the averaging box updates the map, the cube and the sections together.
+
+The exported values are quantised on 4095 levels between each variable's minimum and maximum, so the dashboard is a display product and not a data archive. More details on the file formats are in [dashboard/README.md](dashboard/README.md).
+
 ## Outlooks 
 - Validation against in situ observations: comparing our results with available measurements to assess the accuracy and suitability of 4DMED-Sea for investigating ocean responses to extreme events.
 - A reusable workflow: transforming our notebook into a Common Workflow Language (CWL) workflow, allowing others to reproduce the analysis using a different storm track and time window.
-- An interactive dashboard: developing a tool to explore 4DMedSea fields along the storm track, with flexible selection of variables, dates and depths, including the evolution of vertical ocean sections.
+- An interactive dashboard: a first version is available in `dashboard` (see [Interactive dashboard](#interactive-dashboard)). Next steps are to host it online and to add other storms.
 
 
 ## References
