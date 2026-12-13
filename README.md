@@ -69,6 +69,8 @@ python dashboard/export_data.py outputs/ianos
 python -m http.server -d dashboard 8000
 ```
 
+The exported data for Ianos are already in `dashboard/data/ianos` (28 MB), so step 1 is only needed after re-running the notebook or for another storm.
+
 Optional: `python dashboard/export_cube.py outputs/ianos` downloads every depth level (3–150 m) from the remote datacube (a few GB of transfer) and enables a movable depth slice in the 3D view. Exporting a second storm (`python dashboard/export_data.py outputs/<storm>`) adds a storm selector to the header.
 
 ### The interface
