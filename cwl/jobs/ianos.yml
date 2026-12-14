@@ -1,0 +1,10 @@
+# Medicane Ianos on its 5-minute DeMeTrA track, with the values of the notebook's
+# configuration cell: the run that produced outputs/ianos.
+STORM_NAME: Ianos
+TRACK_CSV:
+  class: File
+  path: ../../data/medicanes/high_res_track/ianos.csv
+CUBE_LEVEL: "0"      # 1/24 degree, full resolution
+DAYS_BEFORE: 5
+DAYS_AFTER: 7
+MAX_DEPTH_M: 150

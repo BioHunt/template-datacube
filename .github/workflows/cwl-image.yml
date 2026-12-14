@@ -1,0 +1,67 @@
+# Builds the Docker image of the notebook and its CWL tool with jupyter-repo2cwl
+# (cwl/build.sh), checks that the tool runs, and publishes the image on ghcr.io.
+#
+# Image: ghcr.io/<repository owner>/eh26-medicane-notebook, tagged `latest` on main and
+# after the branch elsewhere. cwl/Earth_Hackathon_2026_FINAL.cwl refers to `latest`.
+# The first time, make the package public in the owner's GitHub "Packages" settings so
+# that the tool can be run without logging in.
+name: CWL tool image
+
+on:
+  push:
+    paths:
+      - Earth_Hackathon_2026_FINAL.ipynb
+      - environment.yml
+      - cwl/**
+      - .github/workflows/cwl-image.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: cwl-image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install jupyter-repo2cwl and cwltool
+        run: |
+          python -m venv "$RUNNER_TEMP/repo2cwl" "$RUNNER_TEMP/cwltool"
+          "$RUNNER_TEMP/repo2cwl/bin/pip" install ipython2cwl==0.0.4
+          "$RUNNER_TEMP/repo2cwl/bin/pip" install --upgrade "nbconvert>=7"
+          "$RUNNER_TEMP/cwltool/bin/pip" install cwltool
+
+      - name: Choose the image name
+        run: |
+          if [ "$GITHUB_REF_NAME" = main ]; then tag=latest
+          else tag="$(printf %s "$GITHUB_REF_NAME" | tr -c 'A-Za-z0-9_.-' '-')"; fi
+          echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/eh26-medicane-notebook:$tag" >> "$GITHUB_ENV"
+
+      - name: Build the image and generate the CWL tool
+        run: PATH="$RUNNER_TEMP/repo2cwl/bin:$PATH" cwl/build.sh
+
+      - name: Run the tool (Ianos, coarsest level of the datacube)
+        run: |
+          "$RUNNER_TEMP/cwltool/bin/cwltool" --outdir results \
+              cwl/Earth_Hackathon_2026_FINAL.cwl cwl/jobs/ianos_quick.yml
+          ls -l results
+
+      - name: Publish the image
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker push "$IMAGE"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cwl-tool
+          path: cwl/Earth_Hackathon_2026_FINAL.cwl
