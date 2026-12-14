@@ -201,7 +201,8 @@ has run, replace them with the files it stored and commit:
 
 ```bash
 git fetch origin cwl-published
-git archive FETCH_HEAD:main | tar -x -C cwl    # main, or the folder of another branch or tag
+# main, or the folder of another branch or tag
+git archive FETCH_HEAD:main | tar -x -C cwl --exclude image-digest.txt
 ```
 
 Three things to know:

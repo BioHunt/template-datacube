@@ -7,7 +7,7 @@ class: CommandLineTool
 cwlVersion: v1.1
 hints:
   DockerRequirement:
-    dockerPull: ghcr.io/jfarduino/eh26-medicane-notebook:5117d0204bce56e568e66735e5841dcba75c7db5
+    dockerPull: ghcr.io/jfarduino/eh26-medicane-notebook:8b2bdae755f093b3a2eec0adfdaeaa2884160502
 inputs:
   CUBE_LEVEL:
     default: '0'
