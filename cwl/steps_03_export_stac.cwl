@@ -7,7 +7,7 @@ class: CommandLineTool
 cwlVersion: v1.1
 hints:
   DockerRequirement:
-    dockerPull: ghcr.io/jfarduino/eh26-medicane-notebook:latest
+    dockerPull: ghcr.io/jfarduino/eh26-medicane-notebook:5117d0204bce56e568e66735e5841dcba75c7db5
 inputs:
   STORM_NAME:
     inputBinding:

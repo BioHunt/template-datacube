@@ -5,6 +5,9 @@
 #   IMAGE=ghcr.io/me/eh26-medicane-notebook:1.0 cwl/build.sh   # under another image name
 #   SKIP_BUILD=1 cwl/build.sh                                  # only writes the CWL files
 #
+# Without IMAGE, the CWL files keep the image they already name (cwl/images.txt), a published
+# one. An image built here then hides it on this machine: `docker pull` it to get it back.
+#
 # jupyter-repo2cwl (ipython2cwl) does the work: it builds a Docker image of the repository
 # with repo2docker (from environment.yml), turns every notebook that carries "CWL..."
 # annotations into a command in that image and a CWL CommandLineTool, and chains the step
@@ -18,8 +21,8 @@
 # and publishes the image; the tools then pull it wherever it is not already present.
 set -euo pipefail
 
-IMAGE="${IMAGE:-ghcr.io/jfarduino/eh26-medicane-notebook:latest}"
 repo="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
+IMAGE="${IMAGE:-$(head -n 1 "$repo/cwl/images.txt")}"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
@@ -38,6 +41,15 @@ mkdir "$work/cwl"
 # repo2docker creates the image user after the person who runs it: use a neutral name.
 LOGNAME=jovyan USER=jovyan jupyter-repo2cwl "$work/repo" -o "$work/cwl" \
     --workflow-manifest workflow.yml --docker-pull "$IMAGE" ${SKIP_BUILD:+--skip-build}
+
+# ipython2cwl lets only the owner of the commands execute them, that is, the user id of whoever
+# built the image. A CWL runner starts the container as the person who runs it: open them to all.
+[ -n "${SKIP_BUILD:-}" ] || docker build --quiet --tag "$IMAGE" - <<EOF
+FROM $IMAGE
+USER root
+RUN chmod -R a+rX /app/cwl/bin
+USER jovyan
+EOF
 
 cp "$work"/cwl/*.cwl "$work/cwl/images.txt" "$repo/cwl/"
 ls -1 "$work/cwl" | sed 's|^|wrote cwl/|'

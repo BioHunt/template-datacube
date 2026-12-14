@@ -114,7 +114,7 @@ $graph:
   baseCommand: /app/cwl/bin/steps/01_extract
   hints:
     DockerRequirement:
-      dockerPull: ghcr.io/jfarduino/eh26-medicane-notebook:latest
+      dockerPull: ghcr.io/jfarduino/eh26-medicane-notebook:5117d0204bce56e568e66735e5841dcba75c7db5
   arguments:
   - --
   inputs:
@@ -203,7 +203,7 @@ $graph:
   baseCommand: /app/cwl/bin/steps/02_figures
   hints:
     DockerRequirement:
-      dockerPull: ghcr.io/jfarduino/eh26-medicane-notebook:latest
+      dockerPull: ghcr.io/jfarduino/eh26-medicane-notebook:5117d0204bce56e568e66735e5841dcba75c7db5
   arguments:
   - --
   inputs:
@@ -312,7 +312,7 @@ $graph:
   baseCommand: /app/cwl/bin/steps/03_export_stac
   hints:
     DockerRequirement:
-      dockerPull: ghcr.io/jfarduino/eh26-medicane-notebook:latest
+      dockerPull: ghcr.io/jfarduino/eh26-medicane-notebook:5117d0204bce56e568e66735e5841dcba75c7db5
   arguments:
   - --
   inputs:

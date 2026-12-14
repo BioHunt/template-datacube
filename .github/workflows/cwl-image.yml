@@ -3,8 +3,10 @@
 #
 # Image: ghcr.io/<repository owner>/eh26-medicane-notebook, tagged with the commit SHA, or
 # with the version on a tag push (v1.0.0), and also `latest` from main. The CWL files
-# generated here refer to that exact tag; they are attached to the run and, for a
-# version tag, to a GitHub Release. The CWL files committed in cwl/ refer to `latest`.
+# generated here refer to that exact tag. Once the image is published they are stored on the
+# branch `cwl-published`, in a folder named after the branch or tag (cwl/publish.sh), and, for
+# a version tag, attached to a GitHub Release. The CWL files committed in cwl/ name the image of
+# an earlier build: cwl/README.md says how to move them to a newer one.
 #
 # The first time, make the package public in the owner's GitHub "Packages" settings so
 # that the workflow can be run without logging in.
@@ -17,7 +19,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write   # GitHub Release on a version tag
+  contents: write   # branch cwl-published, GitHub Release on a version tag
   packages: write   # push to ghcr.io
 
 concurrency:
@@ -54,6 +56,14 @@ jobs:
           PATH="$RUNNER_TEMP/repo2cwl/bin:$PATH" cwl/build.sh
           cat cwl/images.txt
 
+      - name: Check that any user can run the commands of the image
+        run: |
+          # cwltool starts the container as the current user, here the one who built the image:
+          # the run below would not notice commands that nobody else can execute.
+          docker run --rm --user 4321:4321 --entrypoint sh "$IMAGE" -c '
+            ls -lR /app/cwl/bin
+            [ -z "$(find /app/cwl/bin -type f ! -executable)" ]'
+
       - name: Run the workflow (Ianos, coarsest level of the datacube)
         run: |
           "$RUNNER_TEMP/cwltool/bin/cwltool" --outdir results \
@@ -70,6 +80,19 @@ jobs:
             docker push "$IMAGE_NAME:latest"
           fi
           docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE" | tee cwl/image-digest.txt
+
+      - name: Store the CWL files on the branch cwl-published
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          cwl/publish.sh
+          url="https://raw.githubusercontent.com/$GITHUB_REPOSITORY/cwl-published/${REF_NAME//\//-}"
+          {
+            echo "Image: \`$IMAGE\`"
+            echo
+            echo "CWL files that refer to it:"
+            for f in cwl/*.cwl; do echo "- $url/$(basename "$f")"; done
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         with:
