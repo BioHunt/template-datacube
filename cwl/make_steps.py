@@ -13,6 +13,9 @@ step notebooks are its cells, copied unchanged and without their saved outputs:
 Only the cells marked "added by cwl/make_steps.py" are written here: a title, the outputs of
 each step and, for the second step, the reading of the products of the first. Do not edit the
 step notebooks: edit the final notebook, then run this script.
+
+steps/03_export_stac.ipynb (the products as a STAC Catalog) is not cut from the final notebook
+and is not written here.
 """
 import json
 import sys

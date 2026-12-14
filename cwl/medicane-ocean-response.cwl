@@ -20,8 +20,9 @@ $graph:
     ocean changed before, during and after the storm: temperature, salinity, density,
     chlorophyll-a and geostrophic currents, with mixed-layer depth, stratification and
     chlorophyll-maximum diagnostics.
-    extract (track -> grid, extraction, diagnostics, products) -> figures (static figures).
-    Both steps are cells of the notebook Earth_Hackathon_2026_FINAL.ipynb.
+    extract (track -> grid, extraction, diagnostics, products) -> figures (static figures)
+    -> list_figures -> export_stac (all the products in one STAC Catalog).
+    The first two steps are cells of the notebook Earth_Hackathon_2026_FINAL.ipynb.
   inputs:
     STORM_NAME:
       type: string
@@ -46,47 +47,13 @@ $graph:
       type: int?
       default: 16
   outputs:
-    alongtrack_profiles:
-      type: File
-      label: Along-track profiles
-      doc: 4DMED-Sea profiles and diagnostics collocated along the storm track (NetCDF)
-      outputSource: extract/alongtrack_profiles
-    level_maps:
-      type: File
-      label: Level maps
-      doc: Maps around the track at fixed depths (NetCDF)
-      outputSource: extract/level_maps
-    track_clean:
-      type: File
-      label: Cleaned track
-      doc: The input track, cleaned (CSV)
-      outputSource: extract/track_clean
-    track_pixels:
-      type: File
-      label: Track pixels
-      doc: Grid cells crossed by the storm centre, with distance and passage time
-        (CSV)
-      outputSource: extract/track_pixels
-    run_config:
-      type: File
-      label: Run configuration
-      doc: Every parameter of the run (JSON)
-      outputSource: extract/run_config
-    track_quicklook:
-      type: File
-      label: Track quicklook
-      doc: Map of the track, the track pixels and the averaging box (PNG)
-      outputSource: extract/track_quicklook
-    influence_by_box:
-      type: File
-      label: Influence by averaging box
-      doc: Mean storm-induced change for each averaging box (CSV)
-      outputSource: figures/influence_by_box
-    figures:
+    stac:
       type: Directory
-      label: Figures
-      doc: Static figures of the vertical cross-sections (PNG, PDF)
-      outputSource: figures/figures
+      label: STAC Catalog
+      doc: 'STAC Catalog with one Item holding every product of the run: along-track
+        profiles and level maps (NetCDF), cleaned track, track pixels and influence
+        table (CSV), run configuration (JSON) and the figures (PNG, PDF)'
+      outputSource: export_stac/stac_catalog
   steps:
     extract:
       run: '#extract'
@@ -122,6 +89,26 @@ $graph:
       out:
       - influence_by_box
       - figures
+    list_figures:
+      run: '#list_figures'
+      in:
+        figures: figures/figures
+      out:
+      - figure_files
+    export_stac:
+      run: '#export_stac'
+      in:
+        STORM_NAME: STORM_NAME
+        alongtrack_profiles: extract/alongtrack_profiles
+        level_maps: extract/level_maps
+        track_clean: extract/track_clean
+        track_pixels: extract/track_pixels
+        run_config: extract/run_config
+        track_quicklook: extract/track_quicklook
+        influence_by_box: figures/influence_by_box
+        figure_files: list_figures/figure_files
+      out:
+      - stac_catalog
 - class: CommandLineTool
   id: extract
   baseCommand: /app/cwl/bin/steps/01_extract
@@ -292,3 +279,96 @@ $graph:
   s:license: https://spdx.org/licenses/MIT
   s:description: Upper-ocean response to a Medicane along its track, from the ESA
     4DMED-Sea datacubes
+- class: CommandLineTool
+  id: list_figures
+  label: List the figures
+  doc: Copies the files of the figures folder and returns them as a list.
+  baseCommand: sh
+  arguments:
+  - -c
+  - cp "$0"/*.png "$0"/*.pdf . 2>/dev/null; ls
+  - $(inputs.figures.path)
+  requirements:
+    ResourceRequirement:
+      coresMax: 1
+      ramMax: 512
+  hints:
+    DockerRequirement:
+      dockerPull: alpine:3.22.2
+  inputs:
+    figures:
+      type: Directory
+      label: Figures
+      doc: Folder of the static figures (PNG, PDF)
+  outputs:
+    figure_files:
+      type: File[]
+      outputBinding:
+        glob:
+        - '*.png'
+        - '*.pdf'
+- class: CommandLineTool
+  id: export_stac
+  baseCommand: /app/cwl/bin/steps/03_export_stac
+  hints:
+    DockerRequirement:
+      dockerPull: ghcr.io/jfarduino/eh26-medicane-notebook:latest
+  arguments:
+  - --
+  inputs:
+    STORM_NAME:
+      type: string
+      inputBinding:
+        prefix: --STORM_NAME
+    alongtrack_profiles:
+      type: File
+      inputBinding:
+        prefix: --alongtrack_profiles
+    level_maps:
+      type: File
+      inputBinding:
+        prefix: --level_maps
+    track_clean:
+      type: File
+      inputBinding:
+        prefix: --track_clean
+    track_pixels:
+      type: File
+      inputBinding:
+        prefix: --track_pixels
+    run_config:
+      type: File
+      inputBinding:
+        prefix: --run_config
+    track_quicklook:
+      type: File
+      inputBinding:
+        prefix: --track_quicklook
+    influence_by_box:
+      type: File
+      inputBinding:
+        prefix: --influence_by_box
+    figure_files:
+      type: File[]
+      inputBinding:
+        prefix: --figure_files
+  outputs:
+    stac_catalog:
+      type: Directory
+      outputBinding:
+        glob: stac
+  requirements:
+    ResourceRequirement:
+      coresMin: 1
+      ramMin: 1024
+  s:softwareVersion: 1.0.0
+  s:keywords:
+  - medicane
+  - Mediterranean Sea
+  - 4DMED-Sea
+  - stac
+  - export
+  s:codeRepository: https://github.com/esa-earthcode-hackathon/eh26_mediterreanean-code
+  s:license: https://spdx.org/licenses/MIT
+  s:description: Export the products of the Medicane ocean-response analysis as a
+    STAC Catalog

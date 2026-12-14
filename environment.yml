@@ -13,6 +13,7 @@ dependencies:
   - aiohttp
   - requests
   - netcdf4
+  - pystac
   - matplotlib>=3.8
   - cmocean
   - panel>=1.4

@@ -7,8 +7,9 @@ platform without opening Jupyter.
 
 | File | What it runs |
 |---|---|
-| `medicane-ocean-response.cwl` | The workflow: `extract` then `figures`, one tool per step notebook |
-| `steps_01_extract.cwl`, `steps_02_figures.cwl` | Each step on its own |
+| `medicane-ocean-response.cwl` | The workflow: `extract`, `figures`, then `export_stac`, one tool per step notebook. Its result is one STAC Catalog |
+| `steps_01_extract.cwl`, `steps_02_figures.cwl`, `steps_03_export_stac.cwl` | Each step on its own |
+| `list_figures.cwl` | Written by hand: turns the folder of figures into a list of files between `figures` and `export_stac` |
 | `Earth_Hackathon_2026_FINAL.cwl` | The whole notebook as a single tool |
 
 Nothing is rewritten by hand. The CWL is generated from the notebooks by
@@ -44,8 +45,36 @@ of the second step).
 |---|---|---|---|
 | `extract` | `steps/01_extract.ipynb` | Sections 0 and 1 | profiles, maps, track, track pixels, configuration |
 | `figures` | `steps/02_figures.ipynb` | Section 0, then Section 2 | figures, influence table |
+| `export_stac` | `steps/03_export_stac.ipynb` | none: written in `steps/` | STAC Catalog of all the products |
 
-Do not edit the step notebooks: edit the final notebook, then run `python cwl/make_steps.py`.
+Do not edit the first two step notebooks: edit the final notebook, then run
+`python cwl/make_steps.py`. `03_export_stac.ipynb` has no counterpart in the final notebook and is
+edited directly.
+
+## The result: a STAC Catalog
+
+The workflow returns a single output, `stac`: a self-contained [STAC](https://stacspec.org/)
+Catalog, the form in which an OGC Application Package (Best Practice 20-089) returns its results,
+written by the `export_stac` step as in
+[GeoLabs/KindGrove](https://github.com/GeoLabs/KindGrove/tree/feature/step-notebooks).
+
+```
+stac/
+  catalog.json                          Catalog `medicane-ocean-response`
+  <storm>-ocean-response/
+    <storm>-ocean-response.json         the Item
+    <storm>_alongtrack_profiles.nc ...  a copy of every product
+```
+
+The Item covers the area of the level maps and the days of data around the storm
+(`start_datetime`, `end_datetime`), carries the main parameters of the run as properties and
+links to the two source datacubes (`derived_from`). Its assets are the products listed below:
+`alongtrack_profiles`, `level_maps`, `track_clean`, `track_pixels`, `influence_by_box`,
+`run_config`, `track_quicklook`, and one `figure_<name>` per figure.
+
+ipython2cwl has file inputs but no folder input, so `list_figures` (`cwl/list_figures.cwl`, plain
+CWL, in an `alpine` image) turns the `figures` folder into the list of files that `export_stac`
+takes.
 
 ## Inputs and outputs
 
@@ -63,6 +92,9 @@ Do not edit the step notebooks: edit the final notebook, then run `python cwl/ma
 The defaults are the values written in the notebook. The other parameters of the configuration
 cell (lists of depths, of averaging boxes, of variables) stay in the notebook.
 
+The outputs of the steps and of the single tool. In the workflow they are the assets of the Item
+of the `stac` output.
+
 | Output | Content |
 |---|---|
 | `alongtrack_profiles` | `<storm>_alongtrack_profiles.nc`, profiles and diagnostics along the track |
@@ -73,6 +105,7 @@ cell (lists of depths, of averaging boxes, of variables) stay in the notebook.
 | `track_quicklook` | `00_track_pixels.png`, map of the track and its pixels (workflow and `extract` step only; in `figures` for the single tool) |
 | `influence_by_box` | `<storm>_influence_by_box.csv`, storm-induced change per averaging box |
 | `figures` | folder of all the static figures (PNG, PDF) |
+| `stac_catalog` | the STAC Catalog (`export_stac` step; `stac` for the workflow) |
 
 ## Run it
 
@@ -141,11 +174,13 @@ Two things to know:
   the time of writing). The check below was made with such an image.
 * The interactive dashboard of Section 3 needs a Jupyter kernel and is skipped in the tools.
 * `final_notebooks/ianos_workflow.ipynb` has no annotations and is left out.
-* Both steps declare the inputs and needs of the configuration cell, so `figures` also takes the
-  track and asks for network access although it does not use them.
+* `extract` and `figures` both declare the inputs and needs of the configuration cell, so `figures`
+  also takes the track and asks for network access although it does not use them.
+* The single tool, `Earth_Hackathon_2026_FINAL.cwl`, returns the products as separate outputs, not
+  as a STAC Catalog.
 
 ## Check
 
-Run with `jobs/ianos.yml`, the workflow gives the products already in `outputs/ianos`, written by
-the notebook in Jupyter: the two NetCDF files have the same variables and values (maximum
+Run with `jobs/ianos.yml`, the workflow gives, as assets of the STAC Item, the products already
+in `outputs/ianos`, written by the notebook in Jupyter: the two NetCDF files have the same variables and values (maximum
 difference 0), and the influence table is identical.

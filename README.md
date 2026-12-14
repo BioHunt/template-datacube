@@ -57,7 +57,7 @@ Physical and biogeochemical variables were obtained from the ESA-funded project 
 
 ## Reusable workflow (CWL)
 
-The final notebook can also be run as a [CWL](https://www.commonwl.org/) workflow, with the storm track and the main parameters as inputs. The CWL is generated from the notebook itself by `jupyter-repo2cwl` (repo2docker + ipython2cwl), so the notebook remains the single source of the analysis: its cells are cut into two step notebooks (`steps/`: extraction, then figures) that `workflow.yml` chains. See [cwl/README.md](cwl/README.md).
+The final notebook can also be run as a [CWL](https://www.commonwl.org/) workflow, with the storm track and the main parameters as inputs. The CWL is generated from the notebook itself by `jupyter-repo2cwl` (repo2docker + ipython2cwl), so the notebook remains the single source of the analysis: its cells are cut into two step notebooks (`steps/`: extraction, then figures) that `workflow.yml` chains, followed by a third step that returns all the products as one [STAC](https://stacspec.org/) Catalog. See [cwl/README.md](cwl/README.md).
 
 ```bash
 cwltool --outdir results/ianos "cwl/medicane-ocean-response.cwl#medicane-ocean-response" cwl/jobs/ianos.yml
