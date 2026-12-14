@@ -14,7 +14,9 @@ arguments:
   - $(inputs.figures.path)
 requirements:
   ResourceRequirement:
+    coresMin: 1
     coresMax: 1
+    ramMin: 512
     ramMax: 512
 hints:
   DockerRequirement:

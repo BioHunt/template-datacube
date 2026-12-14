@@ -76,7 +76,9 @@ requirements:
   NetworkAccess:
     networkAccess: true
   ResourceRequirement:
+    coresMax: 2
     coresMin: 2
+    ramMax: 4096
     ramMin: 4096
 s:codeRepository: https://github.com/esa-earthcode-hackathon/eh26_mediterreanean-code
 s:description: Upper-ocean response to a Medicane along its track, from the ESA 4DMED-Sea

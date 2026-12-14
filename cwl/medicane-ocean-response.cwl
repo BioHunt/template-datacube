@@ -186,7 +186,9 @@ $graph:
       networkAccess: true
     ResourceRequirement:
       coresMin: 2
+      coresMax: 2
       ramMin: 4096
+      ramMax: 4096
   s:softwareVersion: 1.0.0
   s:keywords:
   - medicane
@@ -267,7 +269,9 @@ $graph:
       networkAccess: false
     ResourceRequirement:
       coresMin: 1
+      coresMax: 1
       ramMin: 2048
+      ramMax: 2048
   s:softwareVersion: 1.0.0
   s:keywords:
   - medicane
@@ -290,7 +294,9 @@ $graph:
   - $(inputs.figures.path)
   requirements:
     ResourceRequirement:
+      coresMin: 1
       coresMax: 1
+      ramMin: 512
       ramMax: 512
   hints:
     DockerRequirement:
@@ -360,7 +366,9 @@ $graph:
   requirements:
     ResourceRequirement:
       coresMin: 1
+      coresMax: 1
       ramMin: 1024
+      ramMax: 1024
   s:softwareVersion: 1.0.0
   s:keywords:
   - medicane

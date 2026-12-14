@@ -109,20 +109,23 @@ of the `stac` output.
 
 ## Resources
 
-Each tool states what it needs, so that a platform can reserve it. The values come from one run
+Each tool states what it needs, so that a platform can reserve it. The maximum (`coresMax`, `ramMax`)
+is always the same as the minimum (`coresMin`, `ramMin`): a platform gives exactly that. The values come from one run
 on Ianos at full resolution (856 track pixels, 17 days), with `docker stats` sampled every two
 seconds, plus a margin.
 
-| Tool | Measured peak memory | Measured CPU | `ramMin` (MiB) | `coresMin` | Network |
+| Tool | Measured peak memory | Measured CPU | `ramMin` = `ramMax` (MiB) | `coresMin` = `coresMax` | Network |
 |---|---|---|---|---|---|
 | `extract` | 2.5 GB | mostly waiting for downloads, up to 1.8 cores | 4096 | 2 | yes |
 | `figures` | 1.4 GB | one core | 2048 | 1 | no |
+| `list_figures` | not measured | | 512 | 1 | no |
 | `export_stac` | too short to measure | | 1024 | 1 | no |
 | whole notebook | 2.7 GB | up to 1.7 cores | 4096 | 2 | yes |
 
 The needs of the whole notebook are in its configuration cell; those of `extract` and `figures`
-are set in `cwl/make_steps.py`. Memory grows with the number of track pixels and of days: a
-longer storm than Ianos may need more.
+are set in `cwl/make_steps.py`, that of `export_stac` in its notebook. Memory grows with the number
+of track pixels and of days: a storm longer than Ianos may need more, and a platform that enforces
+`ramMax` would then stop the tool. Raise both values in that case.
 
 ## Run it
 
@@ -149,7 +152,7 @@ changes, commit them and build the image with `cwl/build.sh`.
 cwltool --outdir results/ianos_quick \
     "cwl/medicane-ocean-response.cwl#medicane-ocean-response" cwl/jobs/ianos_quick.yml
 
-# the run of the notebook, full resolution (a few minutes, about 6 GB of memory)
+# the run of the notebook, full resolution (a few minutes, up to 4 GB of memory)
 cwltool --outdir results/ianos \
     "cwl/medicane-ocean-response.cwl#medicane-ocean-response" cwl/jobs/ianos.yml
 

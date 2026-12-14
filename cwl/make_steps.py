@@ -40,7 +40,7 @@ def needs(cores, ram_mib, network, measured):
     return new_cell("code", "step-requirements", NOTE + f"""# Needs of this step alone. Measured on Ianos at full resolution (docker stats): {measured}.
 cwl_requirements: "CWLRequirement" = {{
     "NetworkAccess": {{"networkAccess": {network}}},
-    "ResourceRequirement": {{"coresMin": {cores}, "ramMin": {ram_mib}}},
+    "ResourceRequirement": {{"coresMin": {cores}, "coresMax": {cores}, "ramMin": {ram_mib}, "ramMax": {ram_mib}}},
 }}""")
 
 

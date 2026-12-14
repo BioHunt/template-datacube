@@ -52,7 +52,9 @@ outputs:
     type: Directory
 requirements:
   ResourceRequirement:
+    coresMax: 1
     coresMin: 1
+    ramMax: 1024
     ramMin: 1024
 s:codeRepository: https://github.com/esa-earthcode-hackathon/eh26_mediterreanean-code
 s:description: Export the products of the Medicane ocean-response analysis as a STAC
