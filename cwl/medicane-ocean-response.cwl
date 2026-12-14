@@ -186,7 +186,7 @@ $graph:
       networkAccess: true
     ResourceRequirement:
       coresMin: 2
-      ramMin: 8192
+      ramMin: 4096
   s:softwareVersion: 1.0.0
   s:keywords:
   - medicane
@@ -264,10 +264,10 @@ $graph:
         glob: outputs/*/figures
   requirements:
     NetworkAccess:
-      networkAccess: true
+      networkAccess: false
     ResourceRequirement:
-      coresMin: 2
-      ramMin: 8192
+      coresMin: 1
+      ramMin: 2048
   s:softwareVersion: 1.0.0
   s:keywords:
   - medicane

@@ -107,6 +107,23 @@ of the `stac` output.
 | `figures` | folder of all the static figures (PNG, PDF) |
 | `stac_catalog` | the STAC Catalog (`export_stac` step; `stac` for the workflow) |
 
+## Resources
+
+Each tool states what it needs, so that a platform can reserve it. The values come from one run
+on Ianos at full resolution (856 track pixels, 17 days), with `docker stats` sampled every two
+seconds, plus a margin.
+
+| Tool | Measured peak memory | Measured CPU | `ramMin` (MiB) | `coresMin` | Network |
+|---|---|---|---|---|---|
+| `extract` | 2.5 GB | mostly waiting for downloads, up to 1.8 cores | 4096 | 2 | yes |
+| `figures` | 1.4 GB | one core | 2048 | 1 | no |
+| `export_stac` | too short to measure | | 1024 | 1 | no |
+| whole notebook | 2.7 GB | up to 1.7 cores | 4096 | 2 | yes |
+
+The needs of the whole notebook are in its configuration cell; those of `extract` and `figures`
+are set in `cwl/make_steps.py`. Memory grows with the number of track pixels and of days: a
+longer storm than Ianos may need more.
+
 ## Run it
 
 Needs Docker and [cwltool](https://github.com/common-workflow-language/cwltool)
@@ -174,8 +191,8 @@ Two things to know:
   the time of writing). The check below was made with such an image.
 * The interactive dashboard of Section 3 needs a Jupyter kernel and is skipped in the tools.
 * `final_notebooks/ianos_workflow.ipynb` has no annotations and is left out.
-* `extract` and `figures` both declare the inputs and needs of the configuration cell, so `figures`
-  also takes the track and asks for network access although it does not use them.
+* `extract` and `figures` both declare the inputs of the configuration cell, so `figures` also
+  takes the track although it does not use it.
 * The single tool, `Earth_Hackathon_2026_FINAL.cwl`, returns the products as separate outputs, not
   as a STAC Catalog.
 
