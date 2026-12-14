@@ -1,0 +1,60 @@
+# ipython2cwl workflow manifest: chains the step notebooks of steps/ into the packed CWL
+# Workflow `medicane-ocean-response` (see cwl/README.md).
+#   jupyter-repo2cwl . -o cwl --workflow-manifest workflow.yml --docker-pull <image>
+# Everything not stated here follows the ipython2cwl convention: an output named X feeds
+# the input X of the later steps, the other inputs become workflow inputs.
+id: medicane-ocean-response
+label: Upper-ocean response to a Medicane along its track (ESA 4DMED-Sea)
+doc: |
+  Follows the track of a Mediterranean tropical-like cyclone (Medicane) through the ESA
+  4DMED-Sea four-dimensional fields (1/24 degree, daily, 3-150 m) and shows how the upper
+  ocean changed before, during and after the storm: temperature, salinity, density,
+  chlorophyll-a and geostrophic currents, with mixed-layer depth, stratification and
+  chlorophyll-maximum diagnostics.
+  extract (track -> grid, extraction, diagnostics, products) -> figures (static figures).
+  Both steps are cells of the notebook Earth_Hackathon_2026_FINAL.ipynb.
+namespaces:
+  s: https://schema.org/
+metadata:
+  s:softwareVersion: 1.0.0
+  s:keywords: [medicane, Mediterranean Sea, 4DMED-Sea, air-sea interaction, EarthCODE]
+  s:codeRepository: https://github.com/esa-earthcode-hackathon/eh26_mediterreanean-code
+  s:license: https://spdx.org/licenses/MIT
+steps:
+  - id: extract
+    notebook: steps/01_extract.ipynb
+  - id: figures
+    notebook: steps/02_figures.ipynb
+outputs:
+  alongtrack_profiles:
+    source: extract/alongtrack_profiles
+    label: Along-track profiles
+    doc: 4DMED-Sea profiles and diagnostics collocated along the storm track (NetCDF)
+  level_maps:
+    source: extract/level_maps
+    label: Level maps
+    doc: Maps around the track at fixed depths (NetCDF)
+  track_clean:
+    source: extract/track_clean
+    label: Cleaned track
+    doc: The input track, cleaned (CSV)
+  track_pixels:
+    source: extract/track_pixels
+    label: Track pixels
+    doc: Grid cells crossed by the storm centre, with distance and passage time (CSV)
+  run_config:
+    source: extract/run_config
+    label: Run configuration
+    doc: Every parameter of the run (JSON)
+  track_quicklook:
+    source: extract/track_quicklook
+    label: Track quicklook
+    doc: Map of the track, the track pixels and the averaging box (PNG)
+  influence_by_box:
+    source: figures/influence_by_box
+    label: Influence by averaging box
+    doc: Mean storm-induced change for each averaging box (CSV)
+  figures:
+    source: figures/figures
+    label: Figures
+    doc: Static figures of the vertical cross-sections (PNG, PDF)
