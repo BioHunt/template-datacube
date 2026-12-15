@@ -22,7 +22,7 @@ $graph:
     chlorophyll-maximum diagnostics.
     extract (track -> grid, extraction, diagnostics, products) -> figures (static figures)
     -> list_figures -> export_stac (all the products in one STAC Catalog).
-    The first two steps are cells of the notebook Earth_Hackathon_2026_FINAL.ipynb.
+    The first two steps are cells of the notebook Earth_Hackathon_2026_FINAL_for_cwl.ipynb.
   inputs:
     STORM_NAME:
       type: string
@@ -114,7 +114,7 @@ $graph:
   baseCommand: /app/cwl/bin/steps/01_extract
   hints:
     DockerRequirement:
-      dockerPull: ghcr.io/jfarduino/eh26-medicane-notebook:8b2bdae755f093b3a2eec0adfdaeaa2884160502
+      dockerPull: ghcr.io/jfarduino/eh26-medicane-notebook:v1.0.0
   arguments:
   - --
   inputs:
@@ -205,7 +205,7 @@ $graph:
   baseCommand: /app/cwl/bin/steps/02_figures
   hints:
     DockerRequirement:
-      dockerPull: ghcr.io/jfarduino/eh26-medicane-notebook:8b2bdae755f093b3a2eec0adfdaeaa2884160502
+      dockerPull: ghcr.io/jfarduino/eh26-medicane-notebook:v1.0.0
   arguments:
   - --
   inputs:
@@ -318,7 +318,7 @@ $graph:
   baseCommand: /app/cwl/bin/steps/03_export_stac
   hints:
     DockerRequirement:
-      dockerPull: ghcr.io/jfarduino/eh26-medicane-notebook:8b2bdae755f093b3a2eec0adfdaeaa2884160502
+      dockerPull: ghcr.io/jfarduino/eh26-medicane-notebook:v1.0.0
   arguments:
   - --
   inputs:

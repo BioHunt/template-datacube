@@ -2,12 +2,12 @@ $namespaces:
   s: https://schema.org/
 arguments:
 - --
-baseCommand: /app/cwl/bin/Earth_Hackathon_2026_FINAL
+baseCommand: /app/cwl/bin/Earth_Hackathon_2026_FINAL_for_cwl
 class: CommandLineTool
 cwlVersion: v1.1
 hints:
   DockerRequirement:
-    dockerPull: ghcr.io/jfarduino/eh26-medicane-notebook:8b2bdae755f093b3a2eec0adfdaeaa2884160502
+    dockerPull: ghcr.io/jfarduino/eh26-medicane-notebook:v1.0.0
 inputs:
   CUBE_LEVEL:
     default: '0'

@@ -13,7 +13,7 @@ doc: |
   chlorophyll-maximum diagnostics.
   extract (track -> grid, extraction, diagnostics, products) -> figures (static figures)
   -> list_figures -> export_stac (all the products in one STAC Catalog).
-  The first two steps are cells of the notebook Earth_Hackathon_2026_FINAL.ipynb.
+  The first two steps are cells of the notebook Earth_Hackathon_2026_FINAL_for_cwl.ipynb.
 namespaces:
   s: https://schema.org/
 metadata:
