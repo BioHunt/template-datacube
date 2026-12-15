@@ -141,7 +141,7 @@ seconds, plus a margin.
 | Tool | Measured peak memory | Measured CPU | `ramMin` = `ramMax` (MiB) | `coresMin` = `coresMax` | Network |
 |---|---|---|---|---|---|
 | `extract` | 2.5 GB | mostly waiting for downloads, up to 1.8 cores | 4096 | 2 | yes |
-| `extract`, GeoZarr variant | not measured: same reads as `extract` | | 4096 | 2 | yes |
+| `extract`, GeoZarr variant | 2.9 GB | mostly waiting for downloads, up to 1.3 cores | 4096 | 2 | yes |
 | `figures` | 1.4 GB | one core | 2048 | 1 | no |
 | `list_figures` | not measured | | 512 | 1 | no |
 | `export_stac` | too short to measure | | 1024 | 1 | no |
