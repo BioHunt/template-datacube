@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Store the CWL files of cwl/ on the branch `cwl-published`, where they keep a fixed address:
+# Store the CWL files of cwl/ on a branch of their own, `cwl-published-<sha>`, where <sha> is the
+# first 7 characters of the commit that was built. They keep a fixed address there:
 #
-#   https://raw.githubusercontent.com/<owner>/<repo>/cwl-published/<folder>/<file>.cwl
+#   https://raw.githubusercontent.com/<owner>/<repo>/cwl-published-<sha>/<folder>/<file>.cwl
 #
-# There is one folder per branch or tag of the repository (main/, v1.0.0/, ...; the "/" of a
-# branch name becomes "-"), holding the files of its last build, and one commit per build.
+# A build never touches the branch of another commit. The folder is named after the branch or tag
+# that was built (main/, v1.0.0/, ...; the "/" of a branch name becomes "-"): a commit built
+# both from main and from a version tag has the two folders, each naming its own image.
 #
 #   IMAGE=ghcr.io/me/eh26-medicane-notebook:<tag> REF_NAME=main cwl/publish.sh
 #
@@ -13,10 +15,10 @@
 set -euo pipefail
 
 : "${IMAGE:?the published image, name:tag}" "${REF_NAME:?the branch or tag that was built}"
-branch=cwl-published
 folder="${REF_NAME//\//-}"
 repo="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 source_sha="$(git -C "$repo" rev-parse HEAD)"
+branch="cwl-published-${source_sha:0:7}"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
@@ -31,16 +33,17 @@ fi
 mkdir -p "$work/out/$folder"
 cp "$repo"/cwl/*.cwl "$repo/cwl/images.txt" "$work/out/$folder/"
 [ ! -f "$repo/cwl/image-digest.txt" ] || cp "$repo/cwl/image-digest.txt" "$work/out/$folder/"
-cat > "$work/out/README.md" <<'README'
-# Published CWL files
+cat > "$work/out/README.md" <<README
+# Published CWL files of commit ${source_sha:0:7}
 
-Written by the GitHub Action `cwl-image.yml` (`cwl/publish.sh`): do not edit this branch.
+Written by the GitHub Action \`cwl-image.yml\` (\`cwl/publish.sh\`): do not edit this branch.
 
-One folder per branch or tag of the repository, with the CWL files of its last build. They
-refer to the Docker image published by that same build, by its exact tag (`images.txt`), not to
-`latest`. Earlier builds are in the history of this branch, one commit each.
+The CWL files built from commit $source_sha, in a folder named after the
+branch or tag that was built. They refer to the Docker image published by that same build, by its
+exact tag (\`images.txt\`), not to \`latest\`. Every other build has its own branch,
+\`cwl-published-<sha>\`.
 
-See `cwl/README.md` on the source branch for the inputs, the outputs and how to run them.
+See \`cwl/README.md\` at that commit for the inputs, the outputs and how to run them.
 README
 
 # Commit on top of the branch without checking it out: a separate index, and a work tree that

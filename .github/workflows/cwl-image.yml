@@ -3,10 +3,11 @@
 #
 # Image: ghcr.io/<repository owner>/eh26-medicane-notebook, tagged with the commit SHA, or
 # with the version on a tag push (v1.0.0), and also `latest` from main. The CWL files
-# generated here refer to that exact tag. Once the image is published they are stored on the
-# branch `cwl-published`, in a folder named after the branch or tag (cwl/publish.sh), and, for
-# a version tag, attached to a GitHub Release. The CWL files committed in cwl/ name the image of
-# an earlier build: cwl/README.md says how to move them to a newer one.
+# generated here refer to that exact tag. Once the image is published they are stored on a new
+# branch, `cwl-published-<sha>` (first 7 characters of the commit), in a folder named after the
+# branch or tag (cwl/publish.sh), and, for a version tag, attached to a GitHub Release. The CWL
+# files committed in cwl/ name the image of an earlier build: cwl/README.md says how to move them
+# to a newer one.
 #
 # The first time, make the package public in the owner's GitHub "Packages" settings so
 # that the workflow can be run without logging in.
@@ -19,7 +20,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write   # branch cwl-published, GitHub Release on a version tag
+  contents: write   # branches cwl-published-<sha>, GitHub Release on a version tag
   packages: write   # push to ghcr.io
 
 concurrency:
@@ -81,12 +82,13 @@ jobs:
           fi
           docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE" | tee cwl/image-digest.txt
 
-      - name: Store the CWL files on the branch cwl-published
+      - name: Store the CWL files on the branch cwl-published-<sha>
         env:
           REF_NAME: ${{ github.ref_name }}
         run: |
           cwl/publish.sh
-          url="https://raw.githubusercontent.com/$GITHUB_REPOSITORY/cwl-published/${REF_NAME//\//-}"
+          sha="$(git rev-parse HEAD)"
+          url="https://raw.githubusercontent.com/$GITHUB_REPOSITORY/cwl-published-${sha:0:7}/${REF_NAME//\//-}"
           {
             echo "Image: \`$IMAGE\`"
             echo
