@@ -63,8 +63,36 @@ async function init3D() {
     C3.sliceIdx = cd.reduce((b, d, i) => (Math.abs(d - 40) < Math.abs(cd[b] - 40) ? i : b), 0);
     sl.max = cd.length - 1; sl.value = C3.sliceIdx;
     sl.oninput = () => { C3.sliceIdx = +sl.value; render(); };
-    $('#cube-slice-on').hidden = $('#cube-slice-row').hidden = false;
+    $('#cube-slice-row').hidden = false;
     $('#cube-slice-on input').onchange = (e) => { C3.slice = e.target.checked; render(); };
+  }
+
+  // vertical slices of the full cube: one west-east plane at a chosen latitude, one south-north plane at a chosen longitude
+  const cuts = [];
+  if (M.cube) {
+    const cd = M.cube.depths, mp = M.map, hz = cd.length > 1 ? (cd[1] - cd[0]) / 2 : 0.5;
+    const top = Y(cd[0] - hz), bot = Y(cd[cd.length - 1] + hz);
+    const nearest = (n, f, v) => { let b = 0; for (let i = 1; i < n; i++) if (Math.abs(f(i) - v) < Math.abs(f(b) - v)) b = i; return b; };
+    const make = (name, n, corners, value, text) => {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(corners.flat(), 3));
+      g.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1, 1, 1], 2));
+      g.setIndex([0, 2, 1, 1, 2, 3]);
+      const tex = texture(n.across, cd.length), mesh = new THREE.Mesh(g, material(tex));
+      mesh.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints([0, 1, 3, 2].map((i) => new THREE.Vector3(...corners[i]))), new THREE.LineBasicMaterial({ color: 0xffffff })));
+      mesh.visible = false; world.add(mesh);
+      const row = $(`#cube-${name}-row`), [cb, sl] = row.querySelectorAll('input');
+      const cut = { name, mesh, tex, on: true, idx: nearest(n.along, value, n.start), key: '', n: n.across, value, text, out: row.querySelector('b') };
+      sl.max = n.along - 1; sl.value = cut.idx; row.hidden = false;
+      sl.oninput = () => { cut.idx = +sl.value; render(); };
+      cb.onchange = () => { cut.on = cb.checked; render(); };
+      cuts.push(cut);
+    };
+    // texture column 0 is the western end (latitude slice) or the northern end (longitude slice); row 0 is the shallowest depth
+    make('lat', { across: mp.nlon, along: mp.nlat, start: M.along.lat[S.pixel] }, [[-ax, top, 0], [ax, top, 0], [-ax, bot, 0], [ax, bot, 0]],
+      (j) => mp.lat0 + j * mp.dlat, (v) => `${v.toFixed(2)}°N`);
+    make('lon', { across: mp.nlat, along: mp.nlon, start: M.along.lon[S.pixel] }, [[0, top, -az], [0, top, az], [0, bot, -az], [0, bot, az]],
+      (i) => mp.lon0 + i * mp.dlon, (v) => `${v.toFixed(2)}°E`);
   }
 
   // land at the surface, for geographic context (filled once the first map is loaded)
@@ -160,7 +188,7 @@ async function init3D() {
   $('#cube-exag').oninput = (e) => { C3.exag = e.target.value / 100; render(); };
   $('#cube-alpha').oninput = (e) => { C3.alpha = e.target.value / 100; render(); };
 
-  G3 = { THREE, renderer, scene, camera, world, slice, stex, layers, curtain, ctex, mld, dcm, secStorm, dayA, dayB, curvesKey: '', land, ltex, labels, stormPole, pixelPole, stormBall, pixelBall, X, Y, Z, ax, az,
+  G3 = { THREE, renderer, scene, camera, world, slice, stex, cuts, layers, curtain, ctex, mld, dcm, secStorm, dayA, dayB, curvesKey: '', land, ltex, labels, stormPole, pixelPole, stormBall, pixelBall, X, Y, Z, ax, az,
     togglesKey: '' };
   render();
 }
@@ -234,6 +262,23 @@ function draw3D() {
     const stale = C3.sliceKey !== skey;              // still loading: the texture shown is the previous one
     $('#cube-slice-val').textContent = `${M.cube.depths[k]} m${stale ? ' …' : ''}`;
   } else g.slice.visible = false;
+
+  // vertical slices, from the same full-depth cube
+  for (const c of g.cuts) {
+    if (!c.on) { c.mesh.visible = false; continue; }
+    const per = m.nlat * m.nlon, Q = cubeOf(key, S.date), Q0 = S.anomaly ? cubeOf(key, 0) : Q, k = c.idx;
+    const ckey2 = [key, S.date, S.anomaly, k].join('|');
+    if (Q && Q0 && ckey2 !== c.key) {
+      c.key = ckey2;
+      const at = c.name === 'lat' ? (i, j) => j * per + k * m.nlon + i : (i, j) => j * per + (m.nlat - 1 - i) * m.nlon + k;
+      paint(c.n, M.cube.depths.length, key, (i, j) => Q[at(i, j)], (i, j) => Q0[at(i, j)], 0);
+      c.tex.image.data.set(paint.last.data); c.tex.needsUpdate = true;
+    }
+    const v = c.value(k);
+    if (c.name === 'lat') c.mesh.position.z = g.Z(v); else c.mesh.position.x = g.X(v);
+    c.mesh.visible = c.key.startsWith(`${key}|`);
+    c.out.textContent = `${c.text(v)}${c.key !== ckey2 ? ' …' : ''}`;
+  }
 
   // overlays of the section
   const diag = get(`diag_b${A.boxes[S.box]}`), nt = M.dates.length, npx = A.npix, pdy = A.passage_day;

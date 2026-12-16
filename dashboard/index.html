@@ -3,6 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Scripts only from this site, no inline script: an injected <img onerror> or <script> is not run.
+     GitHub Pages cannot send headers, hence the meta tag. Inline styles stay allowed (style attributes in the templates). -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://tile.openstreetmap.org; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>Medicane ocean response explorer · 4DMED-Sea</title>
 <link rel="stylesheet" href="vendor/leaflet.css">
 <link rel="stylesheet" href="style.css">
@@ -69,6 +72,7 @@
       <span class="tab on" data-pane="map-pane">Map</span>
       <span class="tab" data-pane="levels-pane">Level plots</span>
       <span class="tab" data-pane="cube-pane">3D cube</span>
+      <span class="tab" data-pane="val-pane" id="val-tab" hidden>Validation</span>
     </div>
     <div class="pane on" id="map-pane">
       <div id="map"></div>
@@ -87,13 +91,24 @@
         <span class="lab">Section</span>
         <div class="seg" id="cube-mode"><button data-v="date" class="on">selected date</button><button data-v="passage">passage day</button></div>
         <div id="cube-toggles"></div>
-        <label id="cube-slice-on" hidden><input type="checkbox" checked> Depth slice</label>
-        <label class="slider-row" id="cube-slice-row" hidden><input type="range" id="cube-slice" min="0" value="0"><b id="cube-slice-val"></b></label>
+        <div class="slice-row" id="cube-lat-row" hidden title="Vertical west-east slice of the cube, movable to any latitude (white frame)">
+          <label><input type="checkbox" checked> Latitude slice</label>
+          <input type="range" min="0" value="0"><b></b>
+        </div>
+        <div class="slice-row" id="cube-lon-row" hidden title="Vertical south-north slice of the cube, movable to any longitude (white frame)">
+          <label><input type="checkbox" checked> Longitude slice</label>
+          <input type="range" min="0" value="0"><b></b>
+        </div>
+        <div class="slice-row" id="cube-slice-row" hidden title="One more layer, movable to any depth of the cube (white frame)">
+          <label id="cube-slice-on"><input type="checkbox" checked> Depth slice</label>
+          <input type="range" id="cube-slice" min="0" value="0"><b id="cube-slice-val"></b>
+        </div>
         <label class="slider-row">Layer opacity <input type="range" id="cube-alpha" min="15" max="100" value="100"></label>
         <label class="slider-row">Vertical stretch <input type="range" id="cube-exag" min="20" max="160" value="90"></label>
       </div>
       <div class="status"><span class="lg"><span id="cube-legend-title"></span><canvas id="cube-legend-bar" height="34"></canvas></span></div>
     </div>
+    <div class="pane" id="val-pane"><div id="val"></div></div>
   </section>
 
   <div class="gutter" data-side="right" title="Drag to resize"></div>
@@ -133,5 +148,6 @@
 <script src="vendor/leaflet.js"></script>
 <script src="app.js"></script>
 <script src="cube3d.js"></script>
+<script src="validation.js"></script>
 </body>
 </html>

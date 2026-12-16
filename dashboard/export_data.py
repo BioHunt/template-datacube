@@ -12,6 +12,7 @@ Output, e.g. dashboard/data/ianos/:
     map_<var>.bin.gz           [time, depth, lat, lon]  uint16, delta-coded along lon
     along_<var>_b<k>.bin.gz    [time, depth, pixel]     uint16, delta-coded along depth
     diag_b<k>.bin.gz           [mld | dcm_depth][time, pixel] float32
+    vec.bin.gz                 [time, depth, (u, v), lat, lon] float32, one cell out of 6
 and dashboard/data/index.json, the list of exported storms.
 
 Usage
@@ -34,6 +35,7 @@ import xarray as xr
 
 LEVELS = 4095
 NODATA = 65535
+VEC_STEP, VEC_START = 6, 3      # one current arrow every VEC_STEP grid cells
 
 # key -> (label, units, colormap, log scale)
 VARIABLES = {
@@ -138,6 +140,16 @@ def export(output_dir: Path, out_root: Path) -> Path:
         p.write_bytes(gzip.compress(diag.tobytes(), 9))
         total += p.stat().st_size
 
+    # current direction: (u, v) on a coarse grid, for the arrows drawn over the velocity maps
+    vectors = None
+    if {"u_geo", "v_geo"} <= set(maps) and "speed_geo" in variables:
+        uv = np.stack([maps[v].transpose("time", "depth", "lat", "lon").values[:, :, VEC_START::VEC_STEP, VEC_START::VEC_STEP]
+                       for v in ("u_geo", "v_geo")], axis=2).astype("<f4")          # [time, depth, 2, lat, lon]
+        p = out / "vec.bin.gz"
+        p.write_bytes(gzip.compress(uv.tobytes(), 9))
+        total += p.stat().st_size
+        vectors = dict(step=VEC_STEP, start=VEC_START, nlat=uv.shape[3], nlon=uv.shape[4])
+
     passage_day = pd.DatetimeIndex(along.passage_day.values)
     lon, lat = maps.lon.values.astype(float), maps.lat.values.astype(float)
     meta = dict(
@@ -166,6 +178,7 @@ def export(output_dir: Path, out_root: Path) -> Path:
         track=dict(t=[t.strftime("%Y-%m-%dT%H:%M:%SZ") for t in track.time],
                    lon=track.lon.round(4).tolist(), lat=track.lat.round(4).tolist()),
         variables=variables,
+        vectors=vectors,
         colormaps={n: colormap_hex(n) for n in sorted({v["cmap"] for v in variables.values()} | {"balance"})},
     )
     if (out / "meta.json").exists():                   # keep what export_cube.py added
@@ -176,8 +189,9 @@ def export(output_dir: Path, out_root: Path) -> Path:
 
     index_file = out_root / "index.json"
     index = json.loads(index_file.read_text()) if index_file.exists() else []
-    index = [e for e in index if e["id"] != slug] + [dict(id=slug, name=storm)]
-    index_file.write_text(json.dumps(sorted(index, key=lambda e: e["name"]), indent=1))
+    if not any(e["id"] == slug for e in index):         # keep the order: the first storm is the one shown by default
+        index.append(dict(id=slug, name=storm))
+    index_file.write_text(json.dumps(index, indent=1))
     print(f"{storm}: {len(variables)} variables, {days.size} dates -> {out}  ({total / 1e6:.1f} MB)")
     return out
 

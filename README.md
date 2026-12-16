@@ -90,6 +90,7 @@ Optional: `python dashboard/export_cube.py outputs/ianos` downloads every depth 
 | **Map** tab | The selected 4DMED field over OpenStreetMap, the storm track, the storm position (cross), the selected pixel and its averaging box | Click to select the nearest track pixel; the status bar gives the value under the cursor |
 | **Level plots** tab | One small map per selected variable and depth level | Compare variables and depths side by side for the same date |
 | **3D cube** tab | The exported depth levels (3–100 m) as stacked layers, with the along-track section as a vertical curtain; the mixed-layer depth, the storm position and the pixels crossed that day are drawn on the section | Drag to rotate, scroll to zoom, click the section to select a pixel; sliders set layer opacity and vertical stretch |
+| **Validation** tab | 4DMED-Sea against in situ Argo profiles: error statistics by depth, the selected Argo profile against the collocated 4DMED-Sea profile, and the change after − before the storm in both. See [validation/README.md](validation/README.md) | Choose a float or click an Argo point on the map; choose which profiles enter the statistics |
 | **Vertical sections** (right panel) | Three sections per variable: along the track on the selected date, time evolution at the selected pixel, and along the track with each profile taken on its passage day | White solid line = mixed-layer depth; white dotted line (chlorophyll) = deep chlorophyll maximum |
 | **Bottom bar** | A player for the 4DMED date and a player for the track time | Play or drag; when locked, the date follows the storm along its track |
 
@@ -98,7 +99,7 @@ All views are linked: changing the date, the track time, the pixel or the averag
 The exported values are quantised on 4095 levels between each variable's minimum and maximum, so the dashboard is a display product and not a data archive. More details on the file formats are in [dashboard/README.md](dashboard/README.md).
 
 ## Outlooks 
-- Validation against in situ observations: comparing our results with available measurements to assess the accuracy and suitability of 4DMED-Sea for investigating ocean responses to extreme events.
+- Validation against in situ observations: comparing our results with available measurements to assess the accuracy and suitability of 4DMED-Sea for investigating ocean responses to extreme events. A first comparison with Argo profiles around Ianos is in `validation` (see [validation/README.md](validation/README.md)) and in the Validation tab of the dashboard. Next steps are to establish the independence of the floats from the 4DMED-Sea training set and to add other observations and storms.
 - A reusable workflow: transforming our notebook into a Common Workflow Language (CWL) workflow, allowing others to reproduce the analysis using a different storm track and time window.
 - An interactive dashboard: a first version is available in `dashboard` (see [Interactive dashboard](#interactive-dashboard)). Next steps are to host it online and to add other storms.
 

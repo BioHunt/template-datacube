@@ -23,7 +23,9 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import itertools
 import json
+import time
 from pathlib import Path
 
 import numpy as np
@@ -62,12 +64,32 @@ def export(output_dir: Path, out_root: Path, step: int) -> None:
     source = {name: src for src, name in cfg["BIO_VARIABLES"].items()}   # harmonised name -> cube name
 
     def read(name: str) -> np.ndarray:
-        print(f"  downloading {source[name]} ...", flush=True)
-        return sub[source[name]].transpose("time", "depth", "lat", "lon").values[:, idepth]
+        """One variable over the region, [time, depth, lat, lon]; read chunk by chunk, each one retried."""
+        da = sub[source[name]]
+        out_a = np.empty([da.sizes[d] for d in da.dims], "float32")
+        edges = [np.concatenate([[0], np.cumsum(c)]) for c in da.chunks]
+        pieces = list(itertools.product(*[range(len(e) - 1) for e in edges]))
+        for n, piece in enumerate(pieces, 1):
+            sl = tuple(slice(int(e[i]), int(e[i + 1])) for e, i in zip(edges, piece))
+            for attempt in range(8):
+                try:
+                    out_a[sl] = da.data[sl].compute()
+                    break
+                except Exception as err:                         # dropped connections are common on large shards
+                    if attempt == 7:
+                        raise
+                    print(f"    retry {attempt + 1} ({type(err).__name__})", flush=True)
+                    time.sleep(3 * (attempt + 1))
+            print(f"  {source[name]}: chunk {n}/{len(pieces)}", flush=True)
+        order = [da.dims.index(d) for d in ("time", "depth", "lat", "lon")]
+        return out_a.transpose(order)[:, idepth]
 
     total = 0
     for key, v in meta["variables"].items():
         print(f"{key}", flush=True)
+        if all((out / f"cube_{key}_t{t}.bin.gz").exists() for t in range(days.size)):
+            print("  already exported, skipped (delete its cube_* files to redo it)")
+            continue
         if key == "speed_geo":
             a = np.hypot(read("u_geo"), read("v_geo"))
         elif key in source:
