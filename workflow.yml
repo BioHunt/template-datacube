@@ -1,0 +1,40 @@
+# ipython2cwl workflow manifest: chains the step notebooks of steps/ into the packed CWL
+# Workflow `medicane-ocean-response` (see cwl/README.md).
+#   jupyter-repo2cwl . -o cwl --workflow-manifest workflow.yml --docker-pull <image>
+# Everything not stated here follows the ipython2cwl convention: an output named X feeds
+# the input X of the later steps, the other inputs become workflow inputs.
+id: medicane-ocean-response
+label: Upper-ocean response to a Medicane along its track (ESA 4DMED-Sea)
+doc: |
+  Follows the track of a Mediterranean tropical-like cyclone (Medicane) through the ESA
+  4DMED-Sea four-dimensional fields (1/24 degree, daily, 3-150 m) and shows how the upper
+  ocean changed before, during and after the storm: temperature, salinity, density,
+  chlorophyll-a and geostrophic currents, with mixed-layer depth, stratification and
+  chlorophyll-maximum diagnostics.
+  extract (track -> grid, extraction, diagnostics, products) -> figures (static figures)
+  -> list_figures -> export_stac (all the products in one STAC Catalog).
+  The first two steps are cells of the notebook Earth_Hackathon_2026_FINAL_for_cwl.ipynb.
+namespaces:
+  s: https://schema.org/
+metadata:
+  s:softwareVersion: 1.0.0
+  s:keywords: [medicane, Mediterranean Sea, 4DMED-Sea, air-sea interaction, EarthCODE]
+  s:codeRepository: https://github.com/esa-earthcode-hackathon/eh26_mediterreanean-code
+  s:license: https://spdx.org/licenses/MIT
+steps:
+  - id: extract
+    notebook: steps/01_extract.ipynb
+  - id: figures
+    notebook: steps/02_figures.ipynb
+  - id: list_figures          # folder of figures -> list of files, for the next step
+    run: cwl/list_figures.cwl
+  - id: export_stac
+    notebook: steps/03_export_stac.ipynb
+outputs:
+  stac:
+    source: export_stac/stac_catalog
+    label: STAC Catalog
+    doc: >-
+      STAC Catalog with one Item holding every product of the run: along-track profiles and
+      level maps (NetCDF), cleaned track, track pixels and influence table (CSV), run
+      configuration (JSON) and the figures (PNG, PDF)

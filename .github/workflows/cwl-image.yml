@@ -1,0 +1,159 @@
+# Builds the Docker image of the notebooks and their CWL files with jupyter-repo2cwl
+# (cwl/build.sh) and runs them as a test. Only a release publishes the image.
+#
+# * Push to main or to a feature/cwl-* branch, or manual run: build and test, nothing is published.
+# * Release vX.Y.Z: push a tag `vX.Y.Z`, or publish a release on GitHub with a new tag `vX.Y.Z`.
+#   The image is published on ghcr.io as ghcr.io/<repository owner>/eh26-medicane-notebook:vX.Y.Z
+#   (and `latest`, unless it is a pre-release such as v1.1.0-rc1). The CWL files generated here
+#   name that exact tag; they are attached to the GitHub Release vX.Y.Z, which is created if it
+#   does not exist yet. Their address is then fixed:
+#     https://github.com/<owner>/<repo>/releases/download/vX.Y.Z/<file>.cwl
+#
+# The first time, make the package public in the owner's GitHub "Packages" settings so that the
+# workflow can be run without logging in.
+name: CWL image and workflow
+
+on:
+  push:
+    branches: [main, "feature/cwl-*"]
+    tags: ["v*"]
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write   # GitHub Release of a version
+  packages: write   # push to ghcr.io
+
+# A release published on GitHub with a new tag can start two runs (the release and the push of
+# its tag): they share the tag as ref, so the second one cancels the first.
+concurrency:
+  group: cwl-image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install jupyter-repo2cwl and cwltool
+        run: |
+          python -m venv "$RUNNER_TEMP/repo2cwl"
+          python -m venv "$RUNNER_TEMP/cwltool"
+          "$RUNNER_TEMP/repo2cwl/bin/pip" install \
+              "git+https://github.com/gfenoy/ipython2cwl.git@feature/produce-multiple-cwl"
+          "$RUNNER_TEMP/cwltool/bin/pip" install cwltool
+
+      - name: Choose the image name
+        run: |
+          name="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/eh26-medicane-notebook"
+          echo "IMAGE_NAME=$name" >> "$GITHUB_ENV"
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            # a release: the image is published under the version, the tag of the release
+            echo "IMAGE=$name:$GITHUB_REF_NAME" >> "$GITHUB_ENV"
+            if [[ "$GITHUB_REF_NAME" == *-* || "${{ github.event.release.prerelease }}" == true ]]; then
+              echo "PRERELEASE=1" >> "$GITHUB_ENV"
+            fi
+          else
+            # not a release: the image stays on the runner, for the tests below
+            echo "IMAGE=$name:$GITHUB_SHA" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build the image and generate the CWL files
+        run: |
+          PATH="$RUNNER_TEMP/repo2cwl/bin:$PATH" cwl/build.sh
+          cat cwl/images.txt
+
+      - name: Check that any user can run the commands of the image
+        run: |
+          # cwltool starts the container as the current user, here the one who built the image:
+          # the runs below would not notice commands that nobody else can execute.
+          docker run --rm --user 4321:4321 --entrypoint sh "$IMAGE" -c '
+            ls -lR /app/cwl/bin
+            [ -z "$(find /app/cwl/bin -type f ! -executable)" ]'
+
+      - name: Run the workflow (Ianos, coarsest level of the datacube)
+        run: |
+          "$RUNNER_TEMP/cwltool/bin/cwltool" --outdir results \
+              "cwl/medicane-ocean-response.cwl#medicane-ocean-response" cwl/jobs/ianos_quick.yml
+          ls -lR results | head -80
+          test -f results/stac/catalog.json   # the result is a STAC Catalog
+
+      - name: Run the GeoZarr extraction (same job)
+        run: |
+          "$RUNNER_TEMP/cwltool/bin/cwltool" --outdir results-geozarr \
+              cwl/steps_01_extract_geozarr.cwl cwl/jobs/ianos_quick.yml
+          ls results-geozarr results-geozarr/ianos_geozarr.zarr
+          test -f results-geozarr/ianos_geozarr.zarr/zarr.json   # a Zarr v3 store
+
+      - name: Check the image named by the CWL files
+        run: |
+          # every tool that runs in our image must name exactly the image built above
+          used="$(grep -h 'dockerPull:' cwl/*.cwl | sed 's/.*dockerPull: *//' \
+                  | grep -F "$IMAGE_NAME:" | sort -u || true)"
+          if [ "$used" != "$IMAGE" ]; then
+            printf 'the CWL files must name %s, they name:\n%s\n' "$IMAGE" "${used:-(no such image)}" >&2
+            exit 1
+          fi
+
+      - name: Publish the image (release only)
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker push "$IMAGE"
+          if [ -z "${PRERELEASE:-}" ]; then
+            docker tag "$IMAGE" "$IMAGE_NAME:latest"
+            docker push "$IMAGE_NAME:latest"
+          fi
+          docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE" | tee cwl/image-digest.txt
+
+      - name: Attach the CWL files to the GitHub Release (release only)
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          files=(cwl/*.cwl cwl/images.txt cwl/image-digest.txt)
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            # published on GitHub: its notes are kept, the files are added or replaced
+            gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber
+          else
+            {
+              echo "CWL generated by jupyter-repo2cwl from the notebooks at $GITHUB_SHA."
+              echo
+              echo "- \`medicane-ocean-response.cwl\`: the workflow (run it as \`medicane-ocean-response.cwl#medicane-ocean-response\`); its result is a STAC Catalog"
+              echo "- \`steps_*.cwl\`: one tool per step notebook; \`steps_01_extract_geozarr.cwl\` writes one GeoZarr store and is not in the workflow"
+              echo "- \`Earth_Hackathon_2026_FINAL_for_cwl.cwl\`: the whole notebook as one tool"
+              echo
+              echo "Image: \`$IMAGE\` (\`$(cat cwl/image-digest.txt)\`)"
+            } > "$RUNNER_TEMP/notes.md"
+            gh release create "$GITHUB_REF_NAME" --verify-tag ${PRERELEASE:+--prerelease} \
+                --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md" "${files[@]}"
+          fi
+
+      - name: Summary
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            url="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME"
+            {
+              echo "Published image: \`$IMAGE\`"
+              echo
+              echo "CWL files that name it:"
+              for f in cwl/*.cwl; do echo "- $url/$(basename "$f")"; done
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Not a release: the image \`$IMAGE\` was built and tested, nothing was published." \
+                >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cwl
+          path: |
+            cwl/*.cwl
+            cwl/images.txt
+            cwl/image-digest.txt

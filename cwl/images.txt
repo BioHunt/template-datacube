@@ -1,0 +1,1 @@
+ghcr.io/jfarduino/eh26-medicane-notebook:v1.0.0

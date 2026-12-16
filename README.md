@@ -6,6 +6,7 @@
 * `figures` Figures created along the way and used for the presentation are stored here.
 * `outputs` Folder where the final notebook is saving results and figures. 
 * `data` Shared dataset can be shared here. Here we added low resolution (1h) and high resolution (5min) track points of Ianos as csv.  
+* `cwl` The final notebook as a CWL workflow, generated with `jupyter-repo2cwl`, and `steps`, its step notebooks. See [Reusable workflow (CWL)](#reusable-workflow-cwl).
 * `dashboard` Static web dashboard to explore the notebook products in the browser (map, level plots, 3D cube, vertical sections). See [Interactive dashboard](#interactive-dashboard).
 
 *DISCLAIMER*: A good part of the code was made using AI tools which provided a python code that we checked for accuracy and scientific validity.
@@ -53,6 +54,14 @@ Physical and biogeochemical variables were obtained from the ESA-funded project 
 - Biomass increases at the surface (indexed by chlorophyll-a) as a consequence of water column mixing and increase in nutrient availability  
 - The use of AI tools helped obtain faster results but still needs some fine tuning and supervision to what concerns generating outputs (both code and visualization)
 - The analysis of additional variables available in the datacube would provide a more comprehensive assessment of the interplay between Medicane occurrence and upper-ocean dynamics, enhancing our understanding of the physical and biogeochemical processes involved.
+
+## Reusable workflow (CWL)
+
+The final notebook, `Earth_Hackathon_2026_FINAL_for_cwl.ipynb`, can also be run as a [CWL](https://www.commonwl.org/) workflow, with the storm track and the main parameters as inputs. As in [GeoLabs/KindGrove](https://github.com/GeoLabs/KindGrove/tree/feature/step-notebooks), the `_for_cwl.ipynb` suffix marks the notebooks of the root that become CWL tools. The CWL is generated from the notebook itself by `jupyter-repo2cwl` (repo2docker + ipython2cwl), so the notebook remains the single source of the analysis: its cells are cut into two step notebooks (`steps/`: extraction, then figures) that `workflow.yml` chains, followed by a third step that returns all the products as one [STAC](https://stacspec.org/) Catalog. A variant of the extraction step, `steps/01_extract_geozarr.ipynb`, writes all the products into one GeoZarr store instead. Each release (`v1.0.0`, ...) publishes the Docker image under its version and attaches the CWL files to the GitHub Release. See [cwl/README.md](cwl/README.md).
+
+```bash
+cwltool --outdir results/ianos "cwl/medicane-ocean-response.cwl#medicane-ocean-response" cwl/jobs/ianos.yml
+```
 
 ## Interactive dashboard
 
