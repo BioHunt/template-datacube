@@ -1,7 +1,7 @@
 """
 process_storm.py - run Sections 0-1 of the notebook for another storm, without opening Jupyter.
 
-It executes the code cells of Earth_Hackathon_2026_FINAL.ipynb from the configuration down to
+It executes the code cells of Earth_Hackathon_2026_FINAL_for_cwl.ipynb from the configuration down to
 "1.4 Storage of the results" with STORM_NAME and TRACK_CSV replaced, so the products in
 outputs/<storm>/ are computed by exactly the same code as the notebook. Figures are skipped.
 
@@ -30,7 +30,7 @@ matplotlib.use("Agg")
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parent.parent
-NOTEBOOK = ROOT / "Earth_Hackathon_2026_FINAL.ipynb"
+NOTEBOOK = ROOT / "Earth_Hackathon_2026_FINAL_for_cwl.ipynb"
 LAST_CELL_MARK = "run_config.json"          # the storage cell (Section 1.4) is the last one executed
 SKIP_MARKS = ("quicklook_track",)           # figure-only cells
 
