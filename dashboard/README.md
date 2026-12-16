@@ -42,7 +42,9 @@ cannot be processed.
 
 `.github/workflows/pages.yml` publishes this folder to GitHub Pages on every push to `main`
 (one-time setup: repository Settings → Pages → Source: *GitHub Actions*). The data in
-`dashboard/data/` must be committed for the published site to show it.
+`dashboard/data/` must be committed for the published site to show it, except the cube files
+(`cube_*.bin.gz`, ~400 MB per storm): the workflow runs `export_cube.py` for the storms listed in
+its `CUBE_STORMS` (Ianos; a Pages site may not exceed 1 GB) and caches them between runs.
 
 ## What is on screen
 

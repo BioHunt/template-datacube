@@ -1,11 +1,16 @@
 # Publishes the static dashboard (dashboard/) to GitHub Pages.
 # One-time setup: repository Settings -> Pages -> Source: "GitHub Actions".
+#
+# The full-depth cube files (dashboard/data/<storm>/cube_*.bin.gz, ~400 MB per storm) are not
+# committed: they are exported here from the remote 4DMED datacube by dashboard/export_cube.py,
+# for the storms of CUBE_STORMS, and cached between runs, so only the first run downloads them.
+# If the export fails, the site is still published, without the cube slices.
 name: Deploy dashboard to GitHub Pages
 
 on:
   push:
     branches: [main]
-    paths: ["dashboard/**", ".github/workflows/pages.yml"]
+    paths: ["dashboard/**", "outputs/*/run_config.json", ".github/workflows/pages.yml"]
   workflow_dispatch:
 
 permissions:
@@ -17,14 +22,54 @@ concurrency:
   group: pages
   cancel-in-progress: true
 
+env:
+  # A GitHub Pages site may not exceed 1 GB: the Ianos cube is ~420 MB, the Apollo one would be ~770 MB.
+  CUBE_STORMS: ianos
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    timeout-minutes: 120
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+
+      - id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: dashboard/data/*/cube_*.bin.gz
+          key: cube-${{ env.CUBE_STORMS }}-${{ hashFiles('dashboard/export_cube.py', 'dashboard/export_data.py', 'dashboard/data/*/meta.json', 'outputs/*/run_config.json') }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Export the full-depth cube
+        id: cube
+        continue-on-error: true
+        timeout-minutes: 90
+        run: |
+          pip install numpy pandas "xarray>=2024.6" "zarr>=3" dask fsspec aiohttp
+          for storm in $CUBE_STORMS; do
+            python dashboard/export_cube.py "outputs/$storm"
+          done
+          du -sh dashboard
+
+      - name: Publish without the cube slices
+        if: steps.cube.outcome == 'failure'
+        run: |
+          echo "::warning::export_cube.py failed: the site is published without the cube slices"
+          rm -f dashboard/data/*/cube_*.bin.gz
+          git checkout -- dashboard/data
+
+      - if: steps.cube.outcome == 'success' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: dashboard/data/*/cube_*.bin.gz
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
