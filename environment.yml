@@ -15,6 +15,7 @@ dependencies:
   - netcdf4
   - matplotlib>=3.8
   - cmocean
+  - gsw
   - panel>=1.4
   - holoviews>=1.19
   - bokeh>=3.4
