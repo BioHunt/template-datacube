@@ -1,16 +1,15 @@
-# Publishes the static dashboard (dashboard/) to GitHub Pages.
+# Publishes the viewer (dashboard/) to GitHub Pages, with the cubes built here by the datacube package.
 # One-time setup: repository Settings -> Pages -> Source: "GitHub Actions".
 #
-# The full-depth cube files (dashboard/data/<storm>/cube_*.bin.gz, ~400 MB per storm) are not
-# committed: they are exported here from the remote 4DMED datacube by dashboard/export_cube.py,
-# for the storms of CUBE_STORMS, and cached between runs, so only the first run downloads them.
-# If the export fails, the site is still published, without the cube slices.
-name: Deploy dashboard to GitHub Pages
+# The cubes are not committed (dashboard/cubes/ is ignored): add the cubes to publish to the step
+# "Build the cubes" below, from files of the repository or from URLs. A GitHub Pages site may not
+# exceed 1 GB; each build prints the size of its cube.
+name: Deploy the viewer to GitHub Pages
 
 on:
   push:
     branches: [main]
-    paths: ["dashboard/**", "outputs/*/run_config.json", ".github/workflows/pages.yml"]
+    paths: ["dashboard/**", "datacube/**", "pyproject.toml", ".github/workflows/pages.yml"]
   workflow_dispatch:
 
 permissions:
@@ -22,57 +21,40 @@ concurrency:
   group: pages
   cancel-in-progress: true
 
-env:
-  # A GitHub Pages site may not exceed 1 GB: the Ianos cube is ~420 MB, the Apollo one would be ~770 MB.
-  CUBE_STORMS: ianos
-
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 60
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
 
-      - id: cache
-        uses: actions/cache/restore@v4
-        with:
-          path: dashboard/data/*/cube_*.bin.gz
-          key: cube-${{ env.CUBE_STORMS }}-${{ hashFiles('dashboard/export_cube.py', 'dashboard/export_data.py', 'dashboard/data/*/meta.json', 'outputs/*/run_config.json') }}
-
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      - name: Export the full-depth cube
-        id: cube
-        continue-on-error: true
-        timeout-minutes: 90
-        run: |
-          pip install numpy pandas "xarray>=2024.6" "zarr>=3" dask fsspec aiohttp
-          for storm in $CUBE_STORMS; do
-            python dashboard/export_cube.py "outputs/$storm"
-          done
-          du -sh dashboard
+      - name: Install the datacube package
+        run: pip install ".[projected]"
 
-      - name: Publish without the cube slices
-        if: steps.cube.outcome == 'failure'
+      - name: Build the cubes
         run: |
-          echo "::warning::export_cube.py failed: the site is published without the cube slices"
-          rm -f dashboard/data/*/cube_*.bin.gz
-          git checkout -- dashboard/data
+          python -m datacube --out dashboard/cubes demo
+          # more cubes, for example:
+          # python -m datacube --out dashboard/cubes build "https://example.org/sst.nc" --id sst --variables analysed_sst --bbox=-6,30,37,46
+          python -m datacube --out dashboard/cubes list
 
-      - if: steps.cube.outcome == 'success' && steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: dashboard/data/*/cube_*.bin.gz
-          key: ${{ steps.cache.outputs.cache-primary-key }}
+      - name: Assemble the site
+        run: |
+          mkdir _site
+          cp -r dashboard/index.html dashboard/app.js dashboard/cube3d.js dashboard/style.css \
+                dashboard/vendor dashboard/cubes _site/
+          du -sh _site
 
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: dashboard
+          path: _site
       - id: deployment
         uses: actions/deploy-pages@v4

@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "datacube": {
+      "command": "python",
+      "args": ["-m", "datacube.mcp_server"],
+      "env": {}
+    }
+  }
+}

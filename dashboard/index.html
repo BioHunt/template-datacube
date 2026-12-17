@@ -6,19 +6,20 @@
 <!-- Scripts only from this site, no inline script: an injected <img onerror> or <script> is not run.
      GitHub Pages cannot send headers, hence the meta tag. Inline styles stay allowed (style attributes in the templates). -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://tile.openstreetmap.org; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
-<title>Medicane ocean response explorer · 4DMED-Sea</title>
+<title>Datacube explorer</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='2' y='4' width='10' height='10' rx='2' fill='none' stroke='%232fd3e0' stroke-width='2'/%3E%3Cpath d='M6 2h8v8' fill='none' stroke='%2345a852' stroke-width='2'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="vendor/leaflet.css">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header id="top">
-  <div class="brand"><span class="logo"></span><b>Medicane <span id="storm-name">…</span></b><span class="sub">ocean response explorer · ESA 4DMED-Sea</span></div>
+  <div class="brand"><span class="logo"></span><b id="cube-title">Datacube explorer</b><span class="sub" id="cube-sub"></span></div>
   <div class="grow"></div>
   <span id="loading" hidden>loading data…</span>
   <div class="panel-toggles" title="Show or hide the side panels">
-    <button id="tg-left" class="on">Layers</button><button id="tg-right" class="on">Vertical sections</button>
+    <button id="tg-left" class="on">Layers</button><button id="tg-right" class="on">Sections</button>
   </div>
-  <label class="storm-pick" hidden>Storm <select id="storm-select"></select></label>
+  <label class="cube-pick" hidden>Cube <select id="cube-select"></select></label>
 </header>
 
 <main>
@@ -26,121 +27,118 @@
   <aside id="side">
     <div class="tabs"><span class="tab on">Layers</span></div>
     <div class="dock">
-            <details open><summary>Variables <small>☑ plots · click name = map layer</small></summary>
-      <ul id="var-list" class="rows"></ul>
-
+      <details open><summary>Dataset</summary>
+        <div id="ds-info" class="info"></div>
       </details>
-      <details open><summary>Depth levels <small>● = shown on the map</small></summary>
-      <ul id="depth-list" class="rows"></ul>
-
+      <details open><summary>Variables <small>☑ plots and sections · click name = map layer</small></summary>
+        <ul id="var-list" class="rows"></ul>
+      </details>
+      <details open id="levels-box"><summary><span id="levels-title">Levels</span> <small>● = shown on the map</small></summary>
+        <ul id="level-list" class="rows"></ul>
       </details>
       <details open><summary>Display</summary>
-      <div class="seg" id="mode-seg">
-        <button data-v="0" class="on">Value</button><button data-v="1" id="mode-anom">Change since …</button>
-      </div>
-
+        <div class="seg" id="mode-seg">
+          <button data-v="0" class="on">Value</button><button data-v="1" id="mode-anom">Change since …</button>
+        </div>
+        <div id="vax-row" class="sub-row">
+          <span class="lab">Vertical axis of the 3D cube and of the sections</span>
+          <div class="seg" id="vax-seg"><button data-v="z" id="vax-z">Levels</button><button data-v="time">Time</button></div>
+        </div>
       </details>
-      <details open><summary>Profile averaging <small>pixels around each track pixel</small></summary>
-      <div class="avg">
-        <canvas id="box-icon" width="60" height="60"></canvas>
-        <div class="seg" id="box-seg"></div>
-      </div>
-
-      </details>
-      <details open><summary>Selected pixel</summary>
-      <div id="pixel-info" class="info"></div>
-      <div class="btnrow">
-        <button id="px-prev" title="Previous track pixel">◀</button>
-        <input type="range" id="px-slider" min="0" value="0">
-        <button id="px-next" title="Next track pixel">▶</button>
-      </div>
-      <button id="px-storm" class="wide">Select pixel under the storm</button>
-
+      <details open><summary>Selected point <small>click the map, a level plot, a section or the cube</small></summary>
+        <div id="point-info" class="info"></div>
+        <div class="btnrow"><span class="axl">lon</span>
+          <button id="pi-prev" title="One cell west">◀</button><input type="range" id="pi-slider" min="0" value="0"><button id="pi-next" title="One cell east">▶</button>
+        </div>
+        <div class="btnrow"><span class="axl">lat</span>
+          <button id="pj-prev" title="One cell south">◀</button><input type="range" id="pj-slider" min="0" value="0"><button id="pj-next" title="One cell north">▶</button>
+        </div>
+        <button id="pt-path" class="wide" hidden>Select the point under the path</button>
       </details>
       <details open><summary>Map layers</summary>
-      <ul id="layer-list" class="rows"></ul>
-      <label class="slider-row">Field opacity <input type="range" id="opacity" min="0" max="100" value="85"></label>
-    </details>
+        <ul id="layer-list" class="rows"></ul>
+        <label class="slider-row">Field opacity <input type="range" id="opacity" min="0" max="100" value="85"></label>
+      </details>
     </div>
   </aside>
 
   <div class="gutter" data-side="left" title="Drag to resize"></div>
 
-  <!-- centre: map / level plots -->
+  <!-- centre: map / level plots / 3D cube -->
   <section id="centre">
     <div class="tabs" id="centre-tabs">
       <span class="tab on" data-pane="map-pane">Map</span>
       <span class="tab" data-pane="levels-pane">Level plots</span>
       <span class="tab" data-pane="cube-pane">3D cube</span>
-      <span class="tab" data-pane="val-pane" id="val-tab" hidden>Validation</span>
     </div>
     <div class="pane on" id="map-pane">
       <div id="map"></div>
       <div class="toolbar">
-        <button id="tb-fit" title="Zoom to the storm track">⤢</button>
-        <button id="tb-follow" title="Keep the map centred on the storm">◎</button>
+        <button id="tb-fit" title="Zoom to the data">⤢</button>
+        <button id="tb-follow" title="Keep the map centred on the position along the path" hidden>◎</button>
       </div>
       <div class="status"><span class="lg"><span id="legend-title"></span><canvas id="legend-bar" height="34"></canvas></span><span id="st-val"></span><span id="st-pos">move the cursor over the map</span><span class="crs">EPSG:4326</span></div>
     </div>
     <div class="pane" id="levels-pane"><div id="levels"></div></div>
     <div class="pane" id="cube-pane">
-      <div id="cube" title="drag: rotate · scroll: zoom · click the section: select a pixel"></div>
+      <div id="cube" title="drag: rotate · scroll: zoom · click a layer or a slice: select a point"></div>
       <div class="cube-tools">
         <span class="lab">Variable</span>
         <select id="cube-var" title="Variable shown in the cube and on the map"></select>
-        <span class="lab">Section</span>
-        <div class="seg" id="cube-mode"><button data-v="date" class="on">selected date</button><button data-v="passage">passage day</button></div>
+        <span class="lab" id="cube-vax-lab">Vertical axis</span>
+        <div class="seg" id="cube-vax"><button data-v="z">levels</button><button data-v="time">time</button></div>
         <div id="cube-toggles"></div>
-        <div class="slice-row" id="cube-lat-row" hidden title="Vertical west-east slice of the cube, movable to any latitude (white frame)">
+        <div class="slice-row" id="cube-lat-row" title="Vertical west-east slice of the cube at the latitude of the selected point (white frame)">
           <label><input type="checkbox" checked> Latitude slice</label>
           <input type="range" min="0" value="0"><b></b>
         </div>
-        <div class="slice-row" id="cube-lon-row" hidden title="Vertical south-north slice of the cube, movable to any longitude (white frame)">
+        <div class="slice-row" id="cube-lon-row" title="Vertical south-north slice of the cube at the longitude of the selected point (white frame)">
           <label><input type="checkbox" checked> Longitude slice</label>
           <input type="range" min="0" value="0"><b></b>
         </div>
-        <div class="slice-row" id="cube-slice-row" hidden title="One more layer, movable to any depth of the cube (white frame)">
-          <label id="cube-slice-on"><input type="checkbox" checked> Depth slice</label>
-          <input type="range" id="cube-slice" min="0" value="0"><b id="cube-slice-val"></b>
+        <div class="slice-row" id="cube-h-row" title="Horizontal slice at the selected level (or time step), movable to any of them (white frame)">
+          <label><input type="checkbox" checked> <span id="cube-h-name">Level slice</span></label>
+          <input type="range" min="0" value="0"><b></b>
         </div>
         <label class="slider-row">Layer opacity <input type="range" id="cube-alpha" min="15" max="100" value="100"></label>
         <label class="slider-row">Vertical stretch <input type="range" id="cube-exag" min="20" max="160" value="90"></label>
       </div>
       <div class="status"><span class="lg"><span id="cube-legend-title"></span><canvas id="cube-legend-bar" height="34"></canvas></span></div>
     </div>
-    <div class="pane" id="val-pane"><div id="val"></div></div>
   </section>
 
   <div class="gutter" data-side="right" title="Drag to resize"></div>
 
-  <!-- right dock: vertical sections -->
+  <!-- right dock: sections -->
   <aside id="right">
-    <div class="tabs"><span class="tab on">Vertical sections</span><label class="tab-tool">plot height <input type="range" id="sec-height" min="110" max="420" value="168"></label></div>
+    <div class="tabs"><span class="tab on">Sections</span><label class="tab-tool">plot height <input type="range" id="sec-height" min="110" max="420" value="168"></label></div>
     <div class="dock" id="sections">
-      <details open><summary>Along the track · selected 4DMED date</summary>
-        <p class="hint">Every profile comes from the same day. <i class="k storm"></i> storm position, <i class="k pixel"></i> selected pixel, dashed: pixels crossed that day, white: mixed-layer depth. Click to select a pixel.</p>
-        <div id="sec-date"></div></details>
-      <details open><summary>Time evolution of the selected pixel</summary>
-        <p class="hint">Dashed <i class="k storm"></i>: time the storm centre crosses the pixel. Click to change the date.</p>
-        <div id="sec-pixel"></div></details>
-      <details open><summary>Along the track · each profile on its passage day</summary>
-        <p class="hint">Each profile is taken on the day the storm centre crossed it. Dashed box: profiles of the selected date.</p>
-        <div id="sec-passage"></div></details>
+      <details open><summary>West–east · latitude of the selected point</summary>
+        <p class="hint"><i class="k point"></i> selected point, <i class="k time"></i> selected <span class="vax-word">level</span>. Click to move the point.</p>
+        <div id="sec-we"></div></details>
+      <details open><summary>South–north · longitude of the selected point</summary>
+        <p class="hint">South on the left. <i class="k point"></i> selected point, <i class="k time"></i> selected <span class="vax-word">level</span>.</p>
+        <div id="sec-sn"></div></details>
+      <details open id="sec-tz-box"><summary>Time evolution of the column at the selected point</summary>
+        <p class="hint">White frame: selected time step, <i class="k time"></i> selected level. Click to change them.</p>
+        <div id="sec-tz"></div></details>
+      <details open id="sec-ts-box"><summary>Time series at the selected point and level</summary>
+        <p class="hint"><i class="k time"></i> selected time step. Click to change it.</p>
+        <div id="sec-ts"></div></details>
     </div>
   </aside>
 </main>
 
 <footer id="transport">
-  <div class="player" id="pl-date">
-    <div class="pl-label"><span>4DMED date</span><b id="date-val" class="c-date"></b></div>
+  <div class="player" id="pl-time">
+    <div class="pl-label"><span id="time-name">Time</span><b id="time-val" class="c-time"></b></div>
     <div class="pl-btns"></div>
     <input type="range" min="0" value="0">
   </div>
-  <div class="player" id="pl-track">
-    <div class="pl-label"><span>Track time (UTC)</span><b id="track-val" class="c-track"></b></div>
+  <div class="player" id="pl-level">
+    <div class="pl-label"><span id="level-name">Level</span><b id="level-val" class="c-level"></b></div>
     <div class="pl-btns"></div>
     <input type="range" min="0" value="0">
-    <label class="lock"><input type="checkbox" id="lock" checked> date follows track</label>
   </div>
 </footer>
 
@@ -148,6 +146,5 @@
 <script src="vendor/leaflet.js"></script>
 <script src="app.js"></script>
 <script src="cube3d.js"></script>
-<script src="validation.js"></script>
 </body>
 </html>

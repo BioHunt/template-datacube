@@ -1,0 +1,3 @@
+# Job of cwl/build_cube_for_cwl.cwl without a source: it builds the synthetic demo cube (a test).
+#   cwltool --outdir results cwl/build_cube_for_cwl.cwl cwl/jobs/demo.yml
+CUBE_ID: demo

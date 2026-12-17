@@ -1,7 +1,0 @@
-# Same storm on the coarsest level of the datacube (1/3 degree): about a minute and little
-# download, to check that the tools run. Not for scientific use.
-STORM_NAME: Ianos
-TRACK_CSV:
-  class: File
-  path: ../../data/medicanes/high_res_track/ianos.csv
-CUBE_LEVEL: "2"

@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# repo2docker (Binder, and jupyter-repo2cwl for the CWL image) runs this once the environment of
+# environment.yml exists: it installs the datacube package of this repository into it.
+set -euo pipefail
+python -m pip install --no-deps --no-build-isolation .

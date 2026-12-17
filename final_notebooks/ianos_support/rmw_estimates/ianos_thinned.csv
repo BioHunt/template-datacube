@@ -1,3 +1,0 @@
-time,lat,lon,rmw_km,rmw_method,rmw_time_left,rmw_time_right,rmw_source,rmw_storm,rmw_phase_filter,rmw_factor,radius_km,radius_2rmw_km,radius_5rmw_km,vmax_ms,pressure,is_interpolated,dist_prev_km,dt_prev_h,overlap_prev,overlap_max
-2020-09-16 08:15:00,34.83,17.11,78.0601788170564,interpolated,2020-09-16 08:13:00,2020-09-16 20:20:00,Sebastianelli et al. 2026; Table 2; doi:10.1016/j.atmosres.2025.108734,Ianos,all,3.0,234.1805364511692,156.1203576341128,390.300894085282,,,False,,,,
-2020-09-17 00:00:00,36.79,17.47,71.55918367346939,interpolated,2020-09-16 20:20:00,2020-09-17 19:12:00,Sebastianelli et al. 2026; Table 2; doi:10.1016/j.atmosres.2025.108734,Ianos,all,3.0,214.67755102040817,143.11836734693878,357.795918367347,,,False,220.3459047981285,15.75,0.4373831428751208,

@@ -1,11 +1,12 @@
-/* Medicane ocean response explorer - static dashboard.
-   Reads the files written by export_data.py (data/<storm>/) and draws everything on canvases.
-   No build step: open through any static web server. */
+/* Datacube explorer - static viewer of the cubes written by `python -m datacube` (cubes/<id>/).
+   One gzipped uint16 file per variable and time step, [z, lat, lon], quantised on M.levels steps
+   between the variable's min and max (65535 = no data); everything is drawn on canvases.
+   No build step: open through any static web server (python -m datacube serve). */
 'use strict';
 
 const NODATA = 65535;
-const LAND = 0xff4a4744;                    // ABGR: missing data / land
-const C = { date: '#ff5cdc', track: '#ff5a4f', pixel: '#2fd3e0' };
+const LAND = 0xff4a4744;                    // ABGR: no data
+const C = { time: '#ff5cdc', path: '#ff5a4f', point: '#2fd3e0' };
 const $ = (s) => document.querySelector(s);
 const el = (tag, props = {}, ...kids) => {
   const e = Object.assign(document.createElement(tag), props);
@@ -15,23 +16,29 @@ const el = (tag, props = {}, ...kids) => {
 // Text that goes into an HTML template must pass through esc(): URL parameters, data files and error messages are not trusted
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
+const evenly = (n, k) => [...new Set(Array.from({ length: Math.min(n, k) }, (_, i) => Math.round((i * (n - 1)) / Math.max(Math.min(n, k) - 1, 1))))];
 
 let M;                 // meta.json
-let BASE;              // data/<storm>/
+let BASE;              // cubes/<id>/
 let V;                 // variables (meta.variables + lookup tables)
 let CM = {};           // colormap name -> Uint32Array(256) of packed ABGR
-const data = new Map();      // file stem -> typed array (loaded)
+let NT = 1, NZ = 1, NY = 1, NX = 1, PER = 1;      // sizes: times, levels, lat, lon; cells of one level
+const files = new Map();     // file stem -> Uint16Array [z, lat, lon], most recently used last
 const pending = new Map();   // file stem -> promise
+const failed = new Set();
+const BUDGET = 1.2e9;        // bytes of decoded data kept in memory
+let held = 0;
+let DATAV = 0;               // bumped at every file loaded: the views that wait for several files redraw
 const S = {            // UI state
-  shown: new Set(), active: null, depths: [], mapSlot: 0, box: 0, anomaly: false,
-  date: 0, track: 0, pixel: 0, lock: true, follow: false,
-  layers: { field: true, track: true, storm: true, pixel: true, domain: true, osm: true },
+  shown: new Set(), active: null, levels: [0], mapSlot: 0, anomaly: false, vax: 'z',
+  time: 0, pi: 0, pj: 0, follow: false,
+  layers: { field: true, paths: true, position: true, point: true, domain: true, osm: true },
 };
 
 /* ------------------------------------------------------------------ data */
-async function fetchBinary(stem) {
-  const r = await fetch(`${BASE}${stem}.bin.gz`);
-  if (!r.ok) throw new Error(`${stem}: HTTP ${r.status}`);
+async function fetchBinary(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
   let buf = await r.arrayBuffer();
   const head = new Uint8Array(buf, 0, 2);
   if (head[0] === 0x1f && head[1] === 0x8b) {      // still gzipped (server did not decode it)
@@ -40,37 +47,60 @@ async function fetchBinary(stem) {
   return buf;
 }
 
-function undoDelta(a, n, stride) {
-  // a is made of blocks of n*stride values; cumulative sum along the axis of length n
-  for (let o = 0; o < a.length; o += n * stride)
-    for (let k = o + stride; k < o + n * stride; k++) a[k] += a[k - stride];
+function undoDelta(a, n) {          // cumulative sum along each row of n values (uint16 wraps around)
+  for (let o = 0; o < a.length; o += n) for (let k = o + 1; k < o + n; k++) a[k] += a[k - 1];
   return a;
 }
 
-function load(stem) {
-  if (data.has(stem) || pending.has(stem)) return;
-  const p = fetchBinary(stem).then((buf) => {
-    let a;
-    if (stem.startsWith('map_')) a = undoDelta(new Uint16Array(buf), M.map.nlon, 1);
-    else if (stem.startsWith('cube_')) {             // one date of the full-depth cube: keep only the most recent ones
-      a = undoDelta(new Uint16Array(buf), M.map.nlon, 1);
-      const old = [...data.keys()].filter((k) => k.startsWith('cube_') && !k.endsWith('_t0'));
-      while (old.length > 11) data.delete(old.shift());
-    }
-    else if (stem.startsWith('along_')) a = undoDelta(new Uint16Array(buf), M.along.depths.length, M.along.npix);
-    else a = new Float32Array(buf);
-    data.set(stem, a);
-    pending.delete(stem);
-    $('#loading').hidden = pending.size === 0;
-    render();
-  }).catch((e) => { console.error(e); pending.delete(stem); $('#loading').textContent = `failed to load ${stem}`; });
-  pending.set(stem, p);
-  $('#loading').hidden = false;
+function showLoading() {
+  const n = pending.size, l = $('#loading');
+  if (!n && !failed.size) { l.hidden = true; return; }
+  l.hidden = false;
+  l.textContent = n ? (n > 1 ? `loading ${n} files…` : 'loading data…') : `${failed.size} file(s) failed to load`;
 }
-const get = (stem) => { const a = data.get(stem); if (!a) load(stem); return a; };
-const alongOf = (key) => get(`along_${key}_b${M.along.boxes[S.box]}`);
-const mapOf = (key) => get(`map_${key}`);
-const cubeOf = (key, t) => get(`cube_${key}_t${t}`);    // [depth, lat, lon] of one date, every depth (export_cube.py)
+
+function load(stem) {
+  if (files.has(stem) || pending.has(stem) || failed.has(stem)) return;
+  const p = fetchBinary(`${BASE}${stem}.bin.gz`).then((buf) => {
+    if (buf.byteLength !== PER * NZ * 2) throw new Error(`${stem}: ${buf.byteLength} bytes, expected ${PER * NZ * 2}`);
+    const a = undoDelta(new Uint16Array(buf), NX);
+    files.set(stem, a); held += a.byteLength; DATAV++;
+    for (const [k, x] of files) {                      // least recently used first; the first time step is the anomaly reference
+      if (held <= BUDGET) break;
+      if (k.endsWith('_t0') || k === stem) continue;
+      files.delete(k); held -= x.byteLength;
+    }
+  }).catch((e) => { console.error(e); failed.add(stem); })
+    .finally(() => { pending.delete(stem); showLoading(); render(); });
+  pending.set(stem, p);
+  showLoading();
+}
+function get(stem) {
+  const a = files.get(stem);
+  if (a) { files.delete(stem); files.set(stem, a); return a; }
+  load(stem);
+  return undefined;
+}
+const vol = (key, t) => get(`${key}_t${t}`);                 // [z, lat, lon] of one time step
+const level = () => S.levels[S.mapSlot];
+const at = (z, j, i) => (z * NY + j) * NX + i;
+
+/* The 3D cube and the two cross-sections pile a vertical axis over the map: the levels at the
+   selected time step (vax 'z') or the time steps at the selected level (vax 'time').
+   at(v, j, i) and ref(v, j, i) give the quantised value and its reference for anomalies. */
+function slab(key) {
+  if (S.vax === 'z') {
+    const Q = vol(key, S.time), R = S.anomaly ? vol(key, 0) : Q;
+    const ok = !!(Q && R);
+    return { n: NZ, cur: level(), ready: ok, label: zLabel, short: zShort, set: setLevel,
+      at: ok ? (v, j, i) => Q[at(v, j, i)] : null, ref: ok ? (v, j, i) => R[at(v, j, i)] : null };
+  }
+  const L = level(), arr = [];
+  for (let t = 0; t < NT; t++) arr.push(vol(key, t));
+  const R = arr[0];
+  return { n: NT, cur: S.time, ready: arr.every(Boolean), label: tLabel, short: tShort, set: setTime,
+    at: (v, j, i) => (arr[v] ? arr[v][at(L, j, i)] : NODATA), ref: (v, j, i) => (R ? R[at(L, j, i)] : NODATA) };
+}
 
 /* ------------------------------------------------------------------ colours */
 function prepareColours() {
@@ -84,6 +114,7 @@ function prepareColours() {
   }
   V = M.variables;
   for (const v of Object.values(V)) {
+    if (!CM[v.cmap]) v.cmap = 'balance';
     const n = M.levels + 1;
     v.dec = new Float32Array(n);            // quantised -> physical value
     v.lut = new Uint32Array(n);             // quantised -> colour
@@ -91,15 +122,16 @@ function prepareColours() {
     for (let q = 0; q < n; q++) {
       const x = v.min + (q / M.levels) * (v.max - v.min);
       v.dec[q] = v.log ? 10 ** x : x;
-      v.lut[q] = CM[v.cmap][clamp(Math.round(((x - lo) / (hi - lo)) * 255), 0, 255)];
+      v.lut[q] = CM[v.cmap][clamp(Math.round(((x - lo) / (hi - lo || 1)) * 255), 0, 255)];
     }
-    v.digits = clamp(Math.ceil(-Math.log10((v.clim[1] - v.clim[0]) / 1000)), 0, 3);
+    v.digits = clamp(Math.ceil(-Math.log10(Math.abs(v.clim[1] - v.clim[0]) / 1000 || 1e-3)), 0, 4);
   }
 }
 const css = (packed) => `rgb(${packed & 255},${(packed >> 8) & 255},${(packed >> 16) & 255})`;
 const gradient = (name) => `linear-gradient(90deg,${[0, 64, 128, 192, 255].map((i) => css(CM[name][i])).join(',')})`;
 const fmt = (key, x) => (Number.isFinite(x) ? x.toFixed(V[key].digits) : '–');
 const fmtD = (key, x) => (Number.isFinite(x) ? (x > 0 ? '+' : '') + x.toFixed(V[key].digits) : '–');
+const unitsOf = (key) => (V[key].units ? ` ${V[key].units}` : '');
 
 const scratch = document.createElement('canvas');
 /* Colour an nx*ny image; q(i,j) gives the quantised value, ref(i,j) the reference for anomalies. */
@@ -123,10 +155,10 @@ function paint(nx, ny, key, q, ref, land = LAND) {
 /* value (or change) shown for a pair of quantised numbers, as text */
 function readout(key, x, r) {
   if (x === undefined || x > M.levels) return 'no data';
-  if (!S.anomaly) return `${fmt(key, V[key].dec[x])} ${V[key].units}`;
-  return r > M.levels ? 'no data' : `${fmtD(key, V[key].dec[x] - V[key].dec[r])} ${V[key].units}`;
+  if (!S.anomaly) return `${fmt(key, V[key].dec[x])}${unitsOf(key)}`;
+  return r === undefined || r > M.levels ? 'no data' : `${fmtD(key, V[key].dec[x] - V[key].dec[r])}${unitsOf(key)}`;
 }
-const titleOf = (key) => `${S.anomaly ? 'Δ ' : ''}${V[key].label} (${V[key].units})${S.anomaly ? ` since ${M.dates[0]}` : ''}`;
+const titleOf = (key) => `${S.anomaly ? 'Δ ' : ''}${V[key].label}${V[key].units ? ` (${V[key].units})` : ''}${S.anomaly ? ` since ${tShort(0)}` : ''}`;
 
 function fit(c) {
   const r = c.getBoundingClientRect(), d = window.devicePixelRatio || 1;
@@ -153,133 +185,145 @@ function colourbarH(c, key) {
   });
 }
 
-/* ------------------------------------------------------------------ geometry / time helpers */
-const T = {};      // precomputed arrays
-function prepareTime() {
-  T.track = M.track.t.map((t) => Date.parse(t));
-  T.passage = M.along.passage.map((t) => Date.parse(t));
-  T.day0 = Date.parse(`${M.dates[0]}T00:00:00Z`);
-  const m = M.map;
-  T.W = m.lon0 - m.dlon / 2; T.E = m.lon0 + (m.nlon - 0.5) * m.dlon;
-  T.Sth = m.lat0 - m.dlat / 2; T.N = m.lat0 + (m.nlat - 0.5) * m.dlat;
-}
-const stormPixel = () => {            // track pixel whose passage time is closest to the track time
-  const t = T.track[S.track]; let best = 0, d = Infinity;
-  for (let p = 0; p < T.passage.length; p++) { const e = Math.abs(T.passage[p] - t); if (e < d) { d = e; best = p; } }
-  return best;
-};
-const nearestPixel = (lon, lat) => {
-  const k = Math.cos((lat * Math.PI) / 180); let best = 0, d = Infinity;
-  for (let p = 0; p < M.along.npix; p++) {
-    const e = ((M.along.lon[p] - lon) * k) ** 2 + (M.along.lat[p] - lat) ** 2;
-    if (e < d) { d = e; best = p; }
-  }
-  return best;
-};
-const mapDepthIndex = (slot) => M.map.depths.indexOf(S.depths[slot]);
-const dmy = (iso) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}`;
+/* ------------------------------------------------------------------ axes, labels, geometry */
+const T = {};
+const lonOf = (i) => M.grid.lon0 + i * M.grid.dlon;
+const latOf = (j) => M.grid.lat0 + j * M.grid.dlat;
+const fmtLon = (x, d = 2) => `${Math.abs(x).toFixed(d)}°${x < 0 ? 'W' : 'E'}`;
+const fmtLat = (y, d = 2) => `${Math.abs(y).toFixed(d)}°${y < 0 ? 'S' : 'N'}`;
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-const dMon = (iso) => `${iso.slice(8, 10)} ${MONTHS[+iso.slice(5, 7) - 1]}`;
+const ISO = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?/;
+const tLabel = (t) => (M.time.missing ? '' : String(M.time.values[t]).replace('T', ' '));
+function tShort(t) {
+  const s = String(M.time.values[t]), m = ISO.exec(s);
+  if (!m) return s;
+  if (T.subDaily) return `${m[3]} ${MONTHS[+m[2] - 1]} ${m[4]}h`;
+  return T.oneYear ? `${m[3]} ${MONTHS[+m[2] - 1]}` : T.monthly ? `${MONTHS[+m[2] - 1]} ${m[1]}` : `${m[3]} ${MONTHS[+m[2] - 1]} ${m[1].slice(2)}`;
+}
+const zUnits = () => (M.z && M.z.units ? ` ${M.z.units}` : '');
+const zLabel = (k) => (M.z ? `${M.z.values[k]}${zUnits()}` : 'single level');
+const zShort = (k) => (M.z ? `${M.z.values[k]}` : '');
+const vaxWord = () => (S.vax === 'z' ? 'level' : 'time step');
+
+function prepareGeo() {
+  const g = M.grid;
+  T.W = g.lon0 - g.dlon / 2; T.E = g.lon0 + (NX - 0.5) * g.dlon;
+  T.Sth = g.lat0 - g.dlat / 2; T.N = g.lat0 + (NY - 0.5) * g.dlat;
+  const tv = M.time.values.map(String), m = tv.map((s) => ISO.exec(s));
+  T.dates = !M.time.missing && m.every(Boolean);
+  T.subDaily = T.dates && tv.some((s) => s.length > 10);
+  T.oneYear = T.dates && m.every((x) => x[1] === m[0][1]);
+  T.monthly = T.dates && m.every((x) => x[3] === '01') && NT > 2;
+  // instant of each time step (midday for daily or longer steps), to place the position along a path
+  T.ms = tv.map((s) => (T.dates ? Date.parse(s.length > 10 ? `${s}:00Z` : `${s}T12:00:00Z`) : NaN));
+  const steps = T.ms.slice(1).map((x, i) => x - T.ms[i]).filter(Number.isFinite);
+  T.halfStep = steps.length ? Math.max(...steps) / 2 : 432e5;
+  for (const p of M.paths) p.ms = p.t ? p.t.map((s) => Date.parse(s)) : null;
+}
+const nearestCell = (lon, lat) => [clamp(Math.round((lon - M.grid.lon0) / M.grid.dlon), 0, NX - 1), clamp(Math.round((lat - M.grid.lat0) / M.grid.dlat), 0, NY - 1)];
+const timedPaths = () => M.paths.filter((p) => p.ms && T.dates);
+/* position along a timed path at the selected time step, or null outside the path's time span */
+function pathPosition(p) {
+  if (!p.ms || !T.dates) return null;
+  const t = T.ms[S.time], n = p.ms.length;
+  if (!(t >= p.ms[0] - T.halfStep && t <= p.ms[n - 1] + T.halfStep)) return null;
+  let k = 0;
+  while (k < n - 1 && p.ms[k + 1] <= t) k++;
+  if (k < n - 1 && p.ms[k] < t) {
+    const f = (t - p.ms[k]) / (p.ms[k + 1] - p.ms[k]);
+    return [p.lat[k] + f * (p.lat[k + 1] - p.lat[k]), p.lon[k] + f * (p.lon[k + 1] - p.lon[k])];
+  }
+  return [p.lat[k], p.lon[k]];
+}
+function niceStep(span, target = 4) {
+  for (const s of [0.05, 0.1, 0.2, 0.25, 0.5, 1, 2, 5, 10, 15, 20, 30, 45, 60, 90]) if (span / s <= target + 1) return s;
+  return 90;
+}
+/* ticks of a section axis made of grid cells: label every nice step of lon / lat */
+function degTicks(n, of, label) {
+  const a = of(0), b = of(n - 1), step = niceStep(Math.abs(b - a)), out = [];
+  for (let x = Math.ceil(Math.min(a, b) / step) * step; x <= Math.max(a, b) + 1e-9; x += step) {
+    out.push({ x: ((x - a) / (b - a || 1)) * (n - 1) + 0.5, label: label(x, step < 1 ? (step < 0.1 ? 2 : 1) : 0) });
+  }
+  return out;
+}
+const timeTicks = () => evenly(NT, 6).map((i) => ({ x: i + 0.5, label: tShort(i) }));
 
 /* ------------------------------------------------------------------ Leaflet map */
 let map, L_ = {}, fieldKey = '';
 function buildMap() {
-  map = L.map('map', { zoomSnap: 0.25, attributionControl: true });
+  map = L.map('map', { zoomSnap: 0.25, attributionControl: true, worldCopyJump: false });
   L_.osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 12, attribution: '© OpenStreetMap contributors' });
-  const bounds = [[T.Sth, T.W], [T.N, T.E]];
+  T.mN = Math.min(T.N, 85); T.mS = Math.max(T.Sth, -85);                 // Web-Mercator stops at ±85°
+  const bounds = [[T.mS, T.W], [T.mN, T.E]];
+  L_.bounds = L.latLngBounds(bounds);
   L_.field = L.imageOverlay('data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==', bounds, { className: 'field-img', opacity: 0.85 });
   L_.domain = L.rectangle(bounds, { color: '#fff', weight: 1, dashArray: '5 5', fill: false, interactive: false });
-  L_.track = L.polyline(M.track.lat.map((la, i) => [la, M.track.lon[i]]), { color: C.track, weight: 2.5, interactive: false });
-  L_.storm = L.marker([0, 0], { interactive: false, icon: L.divIcon({ className: 'storm-icon', html: '+', iconSize: [30, 30] }) });
-  L_.box = L.rectangle(bounds, { color: C.pixel, weight: 1.5, fill: false, interactive: false });
-  L_.dot = L.circleMarker([0, 0], { radius: 6, color: '#000', weight: 1.5, fillColor: C.pixel, fillOpacity: 1, interactive: false });
-  L_.pixel = L.layerGroup([L_.box, L_.dot]);
-  map.createPane('arrows').style.zIndex = 450;
-  map.getPane('arrows').style.pointerEvents = 'none';
-  L_.arrowR = L.canvas({ pane: 'arrows' });
-  L_.arrows = L.layerGroup().addTo(map);
-  L_.arrowKey = '';
+  L_.paths = L.layerGroup(M.paths.map((p) => L.polyline(p.lat.map((la, i) => [la, p.lon[i]]), { color: C.path, weight: 2.5, interactive: false })));
+  L_.marks = M.paths.map(() => L.marker([0, 0], { interactive: false, icon: L.divIcon({ className: 'pos-icon', html: '+', iconSize: [30, 30] }) }));
+  L_.position = L.layerGroup();
+  L_.lineWE = L.polyline([[0, T.W], [0, T.E]], { color: C.point, weight: 1.2, dashArray: '4 5', opacity: 0.8, interactive: false });
+  L_.lineSN = L.polyline([[T.mS, 0], [T.mN, 0]], { color: C.point, weight: 1.2, dashArray: '4 5', opacity: 0.8, interactive: false });
+  L_.dot = L.circleMarker([0, 0], { radius: 6, color: '#000', weight: 1.5, fillColor: C.point, fillOpacity: 1, interactive: false });
+  L_.point = L.layerGroup([L_.lineWE, L_.lineSN, L_.dot]);
   L.control.scale({ imperial: false }).addTo(map);
-  map.fitBounds(L_.track.getBounds().pad(0.25));
+  map.fitBounds(L_.bounds.pad(0.05));
 
-  map.on('click', (e) => setPixel(nearestPixel(e.latlng.lng, e.latlng.lat)));
+  map.on('click', (e) => setPoint(...nearestCell(e.latlng.lng, e.latlng.lat)));
   map.on('mousemove', (e) => {
-    const { lat, lng } = e.latlng, m = M.map;
-    $('#st-pos').textContent = `${lng.toFixed(4)}°E, ${lat.toFixed(4)}°N`;
-    const i = Math.floor((lng - T.W) / m.dlon), j = Math.floor((lat - T.Sth) / m.dlat), A = data.get(`map_${S.active}`);
+    const { lat, lng } = e.latlng;
+    $('#st-pos').textContent = `${fmtLon(lng, 3)}, ${fmtLat(lat, 3)}`;
+    const i = Math.round((lng - M.grid.lon0) / M.grid.dlon), j = Math.round((lat - M.grid.lat0) / M.grid.dlat);
+    const Q = files.get(`${S.active}_t${S.time}`), R = files.get(`${S.active}_t0`);
     let txt = '';
-    if (A && i >= 0 && j >= 0 && i < m.nlon && j < m.nlat) {
-      const per = m.nlat * m.nlon, d = mapDepthIndex(S.mapSlot), k = j * m.nlon + i;
-      txt = readout(S.active, A[(S.date * m.depths.length + d) * per + k], A[d * per + k]);
-    }
+    if (Q && i >= 0 && j >= 0 && i < NX && j < NY) txt = readout(S.active, Q[at(level(), j, i)], R && R[at(level(), j, i)]);
     $('#st-val').textContent = txt;
   });
-  $('#tb-fit').onclick = () => map.fitBounds(L_.track.getBounds().pad(0.25));
+  $('#tb-fit').onclick = () => map.fitBounds(L_.bounds.pad(0.05));
+  $('#tb-follow').hidden = !timedPaths().length;
   $('#tb-follow').onclick = (e) => { S.follow = !S.follow; e.currentTarget.classList.toggle('on', S.follow); render(); };
   $('#opacity').oninput = (e) => L_.field.setOpacity(e.target.value / 100);
 }
 
 function fieldImage() {
   // The grid is regular in latitude, the map is Web-Mercator: resample the rows.
-  const m = M.map, A = mapOf(S.active);
-  if (!A) return null;
+  const Q = vol(S.active, S.time), R = S.anomaly ? vol(S.active, 0) : Q;
+  if (!Q || !R) return null;
   const merc = (lat) => Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360));
-  const H = m.nlat * 2, yN = merc(T.N), yS = merc(T.Sth), rows = new Int32Array(H);
+  const H = Math.min(NY * 2, 4096), yN = merc(T.mN), yS = merc(T.mS), rows = new Int32Array(H);
   for (let j = 0; j < H; j++) {
     const lat = ((2 * Math.atan(Math.exp(yN - ((j + 0.5) / H) * (yN - yS))) - Math.PI / 2) * 180) / Math.PI;
-    rows[j] = clamp(Math.floor((lat - T.Sth) / m.dlat), 0, m.nlat - 1) * m.nlon;
+    const r = Math.floor((lat - T.Sth) / M.grid.dlat);
+    rows[j] = r >= 0 && r < NY ? r * NX : -1;
   }
-  const per = m.nlat * m.nlon, d = mapDepthIndex(S.mapSlot), o = (S.date * m.depths.length + d) * per, o0 = d * per;
-  return paint(m.nlon, H, S.active, (i, j) => A[o + rows[j] + i], (i, j) => A[o0 + rows[j] + i]).toDataURL();
-}
-
-/* Current arrows of the selected date at one map depth: calls fn with the points (lon, lat) of each
-   arrow - tail, head, barb, head, barb. Length is proportional to the speed, one arrow every few cells. */
-function eachArrow(depthIdx, fn) {
-  const A = get('vec'), vc = M.vectors, m = M.map;
-  if (!A || !vc) return;
-  const per = vc.nlat * vc.nlon, o = (S.date * m.depths.length + depthIdx) * 2 * per;
-  const full = V.speed_geo.clim[1], cell = vc.step * m.dlat;
-  for (let j = 0; j < vc.nlat; j++) for (let i = 0; i < vc.nlon; i++) {
-    const u = A[o + j * vc.nlon + i], v = A[o + per + j * vc.nlon + i], sp = Math.hypot(u, v);
-    if (!(sp > 0.02)) continue;                                   // also skips missing values
-    const lat = m.lat0 + (vc.start + j * vc.step) * m.dlat, lon = m.lon0 + (vc.start + i * vc.step) * m.dlon;
-    const k = Math.cos((lat * Math.PI) / 180), len = Math.min(sp / full, 1.4) * cell * 0.95;
-    const ex = u / sp, ey = v / sp, P = (a, b) => [lon + (a * ex - b * ey) * len / k, lat + (a * ey + b * ex) * len];
-    fn([P(-0.5, 0), P(0.5, 0), P(0.15, 0.2), P(0.5, 0), P(0.15, -0.2)]);
-  }
+  const o = level() * PER;
+  return paint(NX, H, S.active, (i, j) => (rows[j] < 0 ? NODATA : Q[o + rows[j] + i]), (i, j) => (rows[j] < 0 ? NODATA : R[o + rows[j] + i])).toDataURL();
 }
 
 function drawMap() {
-  const key = [S.active, S.depths[S.mapSlot], S.date, S.anomaly].join('|');
+  const key = [S.active, level(), S.time, S.anomaly].join('|');
   if (key !== fieldKey) {
     const url = fieldImage();
     if (url) { L_.field.setUrl(url); fieldKey = key; }
   }
   for (const [name, on] of Object.entries(S.layers)) {
+    if (!L_[name]) continue;
     if (on && !map.hasLayer(L_[name])) L_[name].addTo(map);
     if (!on && map.hasLayer(L_[name])) map.removeLayer(L_[name]);
   }
   if (S.layers.osm) L_.osm.bringToBack();
-  const ll = [M.track.lat[S.track], M.track.lon[S.track]];
-  L_.storm.setLatLng(ll);
-  const p = S.pixel, k = M.along.boxes[S.box] + 0.5, m = M.map, la = M.along.lat[p], lo = M.along.lon[p];
+  let follow = null;
+  M.paths.forEach((p, k) => {
+    const pos = pathPosition(p), mk = L_.marks[k];
+    if (pos) { mk.setLatLng(pos); if (!L_.position.hasLayer(mk)) L_.position.addLayer(mk); follow = follow || pos; } else L_.position.removeLayer(mk);
+  });
+  const la = latOf(S.pj), lo = lonOf(S.pi);
   L_.dot.setLatLng([la, lo]);
-  L_.box.setBounds([[la - k * m.dlat, lo - k * m.dlon], [la + k * m.dlat, lo + k * m.dlon]]);
-  if (S.follow) map.panTo(ll, { animate: false });
-  // current arrows over the velocity field
-  const akey = S.active === 'speed_geo' && S.layers.field && M.vectors ? `${S.date}|${mapDepthIndex(S.mapSlot)}` : '';
-  if (akey !== L_.arrowKey && (!akey || get('vec'))) {
-    L_.arrowKey = akey;
-    L_.arrows.clearLayers();
-    const style = { interactive: false, renderer: L_.arrowR, pane: 'arrows' }, halo = [], ink = [];
-    if (akey) eachArrow(mapDepthIndex(S.mapSlot), (pts) => { const ll = pts.map(([x, y]) => [y, x]); halo.push(ll); ink.push(ll); });
-    if (ink.length) {                      // white halo under black strokes: readable on light and dark colours
-      L.polyline(halo, { ...style, color: '#fff', weight: 3.2, opacity: 0.75 }).addTo(L_.arrows);
-      L.polyline(ink, { ...style, color: '#000', weight: 1.3, opacity: 1 }).addTo(L_.arrows);
-    }
-  }
-  $('#legend-title').textContent = `${titleOf(S.active)} · ${S.depths[S.mapSlot]} m · ${M.dates[S.date]}`;
+  L_.lineWE.setLatLngs([[la, T.W], [la, T.E]]);
+  L_.lineSN.setLatLngs([[T.mS, lo], [T.mN, lo]]);
+  if (S.follow && follow) map.panTo(follow, { animate: false });
+  const where = [NZ > 1 ? zLabel(level()) : '', tLabel(S.time)].filter(Boolean).join(' · ');
+  $('#legend-title').textContent = `${titleOf(S.active)}${where ? ` · ${where}` : ''}`;
   colourbarH($('#legend-bar'), S.active);
 }
 
@@ -291,19 +335,18 @@ function buildLevels() {
   if (!keys.length) { host.append(el('div'), el('div', { className: 'empty', textContent: 'Tick at least one variable in the Layers panel.' })); return; }
   host.append(el('div'));
   for (const key of keys) host.append(el('div', { className: 'head' }, el('b', { textContent: titleOf(key) }), Object.assign(el('canvas', { className: 'cb' }), { _key: key })));
-  const aspect = (M.map.nlon * Math.cos(((T.N + T.Sth) / 2) * Math.PI / 180)) / M.map.nlat;
-  S.depths.forEach((d, slot) => {
-    host.append(el('div', { className: 'rowlab' }, el('span', { textContent: `level ${slot + 1}` }), depthSelect(slot)));
+  const aspect = (NX * M.grid.dlon * Math.cos(((T.N + T.Sth) / 2) * Math.PI / 180)) / (NY * M.grid.dlat);
+  S.levels.forEach((d, slot) => {
+    host.append(el('div', { className: 'rowlab' }, el('span', { textContent: NZ > 1 ? `level ${slot + 1}` : '' }), ...(NZ > 1 ? [levelSelect(slot)] : [])));
     for (const key of keys) {
       const c = el('canvas', { className: 'level' });
       c.style.aspectRatio = aspect;
       c._key = key; c._slot = slot;
-      c.onclick = (e) => { const [lon, lat] = levelLonLat(c, e); setPixel(nearestPixel(lon, lat)); };
+      c.onclick = (e) => { const [lon, lat] = levelLonLat(c, e); setPoint(...nearestCell(lon, lat)); };
       c.onmousemove = (e) => {
-        const [lon, lat] = levelLonLat(c, e), m = M.map, A = data.get(`map_${key}`);
-        const i = clamp(Math.floor((lon - T.W) / m.dlon), 0, m.nlon - 1), j = clamp(Math.floor((lat - T.Sth) / m.dlat), 0, m.nlat - 1);
-        const per = m.nlat * m.nlon, di = mapDepthIndex(slot), k = j * m.nlon + i;
-        tip(e, `${lon.toFixed(2)}°E ${lat.toFixed(2)}°N · ${A ? readout(key, A[(S.date * m.depths.length + di) * per + k], A[di * per + k]) : ''}`);
+        const [lon, lat] = levelLonLat(c, e), [i, j] = nearestCell(lon, lat);
+        const Q = files.get(`${key}_t${S.time}`), R = files.get(`${key}_t0`), k = at(S.levels[slot], j, i);
+        tip(e, `${fmtLon(lon)} ${fmtLat(lat)} · ${Q ? readout(key, Q[k], R && R[k]) : ''}`);
       };
       c.onmouseleave = () => tip();
       host.append(c);
@@ -314,240 +357,258 @@ function levelLonLat(c, e) {
   const r = c.getBoundingClientRect();
   return [T.W + ((e.clientX - r.left) / r.width) * (T.E - T.W), T.N - ((e.clientY - r.top) / r.height) * (T.N - T.Sth)];
 }
-function depthSelect(slot) {
-  const s = el('select', {}, ...M.map.depths.map((d) => el('option', { value: d, textContent: `${d} m`, selected: d === S.depths[slot] })));
-  s.onchange = () => { S.depths[slot] = +s.value; buildSide(); buildLevels(); render(); };
+function levelSelect(slot) {
+  const s = el('select', {}, ...M.z.values.map((d, k) => el('option', { value: k, textContent: zLabel(k), selected: k === S.levels[slot] })));
+  s.onchange = () => { S.levels[slot] = +s.value; buildSide(); buildLevels(); render(); };
   return s;
 }
 
 function drawLevels() {
   if (!$('#levels-pane').classList.contains('on')) return;
   document.querySelectorAll('#levels canvas.cb').forEach((c) => colourbarH(c, c._key));
-  const m = M.map, per = m.nlat * m.nlon;
   document.querySelectorAll('canvas.level').forEach((c) => {
-    const [g, w, h] = fit(c), A = mapOf(c._key);
+    const [g, w, h] = fit(c), Q = vol(c._key, S.time), R = S.anomaly ? vol(c._key, 0) : Q;
     if (!w) return;
-    if (!A) { g.fillStyle = '#9c9ca3'; g.fillText('loading…', 8, 16); return; }
-    const d = mapDepthIndex(c._slot), o = (S.date * m.depths.length + d) * per, o0 = d * per;
-    const row = (j) => (m.nlat - 1 - j) * m.nlon;
-    g.drawImage(paint(m.nlon, m.nlat, c._key, (i, j) => A[o + row(j) + i], (i, j) => A[o0 + row(j) + i]), 0, 0, w, h);
+    if (!Q || !R) { g.fillStyle = '#9c9ca3'; g.fillText('loading…', 8, 16); return; }
+    const o = S.levels[c._slot] * PER, row = (j) => (NY - 1 - j) * NX;
+    g.drawImage(paint(NX, NY, c._key, (i, j) => Q[o + row(j) + i], (i, j) => R[o + row(j) + i]), 0, 0, w, h);
     const X = (lon) => ((lon - T.W) / (T.E - T.W)) * w, Y = (lat) => ((T.N - lat) / (T.N - T.Sth)) * h;
-    if (c._key === 'speed_geo') {
-      g.beginPath();
-      eachArrow(d, (pts) => pts.forEach(([lon, lat], n) => (n ? g.lineTo(X(lon), Y(lat)) : g.moveTo(X(lon), Y(lat)))));
-      g.lineJoin = 'round';
-      g.strokeStyle = '#fffb'; g.lineWidth = 2.6; g.stroke();
-      g.strokeStyle = '#000'; g.lineWidth = 1; g.stroke();
-    }
     g.font = '10px system-ui'; g.fillStyle = '#fffc'; g.textBaseline = 'bottom'; g.textAlign = 'center';
-    for (let lon = Math.ceil(T.W / 2) * 2; lon < T.E; lon += 2) g.fillText(`${lon}°E`, X(lon), h - 2);
+    const sx = niceStep(T.E - T.W), sy = niceStep(T.N - T.Sth), dx = sx < 1 ? 1 : 0, dy = sy < 1 ? 1 : 0;
+    for (let lon = Math.ceil(T.W / sx) * sx; lon < T.E; lon += sx) if (X(lon) > 44 && X(lon) < w - 20) g.fillText(fmtLon(lon, dx), X(lon), h - 2);
     g.textAlign = 'left'; g.textBaseline = 'middle';
-    for (let lat = Math.ceil(T.Sth / 2) * 2; lat < T.N; lat += 2) g.fillText(`${lat}°N`, 3, Y(lat));
+    for (let lat = Math.ceil(T.Sth / sy) * sy; lat < T.N; lat += sy) if (Y(lat) > 24 && Y(lat) < h - 16) g.fillText(fmtLat(lat, dy), 3, Y(lat));
     g.textBaseline = 'top'; g.fillStyle = '#fff'; g.font = '600 11px system-ui';
-    g.fillText(`${S.depths[c._slot]} m · ${M.dates[S.date]}`, 5, 4);
-    if (S.layers.track) {
+    g.fillText([NZ > 1 ? zLabel(S.levels[c._slot]) : '', tLabel(S.time)].filter(Boolean).join(' · '), 5, 4);
+    if (S.layers.paths) for (const p of M.paths) {
       g.beginPath();
-      M.track.lon.forEach((lon, i) => (i ? g.lineTo(X(lon), Y(M.track.lat[i])) : g.moveTo(X(lon), Y(M.track.lat[i]))));
-      g.strokeStyle = C.track; g.lineWidth = 2; g.stroke();
+      p.lon.forEach((lon, i) => (i ? g.lineTo(X(lon), Y(p.lat[i])) : g.moveTo(X(lon), Y(p.lat[i]))));
+      g.strokeStyle = C.path; g.lineWidth = 2; g.stroke();
     }
-    if (S.layers.storm) {
-      const x = X(M.track.lon[S.track]), y = Y(M.track.lat[S.track]);
-      for (const [col, lw] of [['#fff', 5], [C.track, 2]]) {
+    if (S.layers.position) for (const p of M.paths) {
+      const pos = pathPosition(p);
+      if (!pos) continue;
+      const x = X(pos[1]), y = Y(pos[0]);
+      for (const [col, lw] of [['#fff', 5], [C.path, 2]]) {
         g.beginPath(); g.moveTo(x - 9, y); g.lineTo(x + 9, y); g.moveTo(x, y - 9); g.lineTo(x, y + 9);
         g.strokeStyle = col; g.lineWidth = lw; g.stroke();
       }
     }
-    if (S.layers.pixel) {
-      g.beginPath(); g.arc(X(M.along.lon[S.pixel]), Y(M.along.lat[S.pixel]), 5, 0, 7);
-      g.fillStyle = C.pixel; g.fill(); g.strokeStyle = '#000'; g.lineWidth = 1.5; g.stroke();
+    if (S.layers.point) {
+      g.beginPath(); g.arc(X(lonOf(S.pi)), Y(latOf(S.pj)), 5, 0, 7);
+      g.fillStyle = C.point; g.fill(); g.strokeStyle = '#000'; g.lineWidth = 1.5; g.stroke();
     }
   });
 }
 
-/* ------------------------------------------------------------------ vertical sections */
+/* ------------------------------------------------------------------ sections */
+const SECTIONS = ['sec-we', 'sec-sn', 'sec-tz', 'sec-ts'];
 function buildSections() {
-  for (const id of ['sec-date', 'sec-pixel', 'sec-passage']) {
+  for (const id of SECTIONS) {
     const host = $(`#${id}`);
     host.replaceChildren();
     if (!S.shown.size) host.append(el('div', { className: 'empty', textContent: 'Tick at least one variable.' }));
     for (const key of S.shown) {
-      const c = el('canvas', { className: 'sec' });
+      const c = el('canvas', { className: id === 'sec-ts' ? 'sec ts' : 'sec' });
       c._key = key;
-      c.onmousemove = (e) => { const h = hit(c, e); tip(e, h && c._o.q && c._o.tip(h.i, h.j)); };
+      c.onmousemove = (e) => { const h = hit(c, e); tip(e, h && c._o.ok && c._o.tip(h.i, h.j)); };
       c.onmouseleave = () => tip();
-      c.onclick = (e) => { const h = hit(c, e); if (h) c._o.click(h.i); };
+      c.onclick = (e) => { const h = hit(c, e); if (h && c._o.click) c._o.click(h.i, h.j); };
       host.append(c);
     }
   }
+  $('#sec-tz-box').hidden = NZ < 2 || NT < 2;
+  $('#sec-ts-box').hidden = NT < 2;
 }
 function hit(c, e) {
   const o = c._o, G = c._g;
   if (!o) return null;
   const r = c.getBoundingClientRect(), x = e.clientX - r.left - G.L, y = e.clientY - r.top - G.T;
   if (x < 0 || y < 0 || x >= G.W || y >= G.H) return null;
-  return { i: Math.floor((x / G.W) * o.nx), j: Math.floor((y / G.H) * o.ny) };
+  return { i: Math.floor((x / G.W) * o.nx), j: Math.floor((y / G.H) * (o.ny || 1)) };
 }
 
-/* Draw one depth section. o = {key, title, nx, q, ref, ticks:[{x,label}], lines:[{x,color,dash,width}],
-   curves:[{y(i),dash}], rects:[{x0,x1}], marks:[{x,label}], frame:{x0,x1}, tip(i,j), click(i)};  x in column units. */
+function colourbarV(g, G, key) {
+  const v = V[key], cm = S.anomaly ? CM.balance : CM[v.cmap], bx = G.L + G.W + 8;
+  for (let y = 0; y < G.H; y++) { g.fillStyle = css(cm[Math.round((1 - y / (G.H - 1)) * 255)]); g.fillRect(bx, G.T + y, 9, 1); }
+  const [lo, hi] = S.anomaly ? [-v.aclim, v.aclim] : v.clim, f = S.anomaly ? fmtD : fmt;
+  const mid = S.anomaly || !v.log ? (lo + hi) / 2 : Math.sqrt(lo * hi);
+  g.fillStyle = '#d0d0d6'; g.font = '10px system-ui';
+  g.textAlign = 'left'; g.textBaseline = 'top'; g.fillText(f(key, hi), bx + 12, G.T);
+  g.textBaseline = 'middle'; g.fillText(f(key, mid), bx + 12, G.T + G.H / 2);
+  g.textBaseline = 'bottom'; g.fillText(f(key, lo), bx + 12, G.T + G.H);
+}
+
+/* Draw one section. o = {key, title, nx, ny, q(i,j), ref(i,j), xticks:[{x,label}], ylab(row), vlines:[{x,color,dash,width}],
+   hlines:[{y,color,dash,width}], col:{x0,x1}, tip(i,j), click(i,j)}; x and y in cell units, row 0 on top. */
 function drawSection(c, o) {
   const [g, w, h] = fit(c);
   if (!w) return;
-  const G = { L: 34, T: 18, W: w - 34 - 58, H: h - 18 - 20 }, dz = M.along.depths, ny = dz.length;
-  o.ny = ny; c._o = o; c._g = G;
+  const H = h - 18 - 20, rows = evenly(o.ny, Math.max(2, Math.floor(H / 26)));
+  g.font = '10px system-ui';                        // the left margin fits the longest row label (dates)
+  const L = Math.max(52, Math.ceil(Math.max(...rows.map((r) => g.measureText(o.ylab(r)).width))) + 8);
+  const G = { L, T: 18, W: w - L - 58, H };
+  c._o = o; c._g = G; o.ok = !!o.q;
   g.font = '11px system-ui'; g.fillStyle = '#e8e8ea'; g.textBaseline = 'alphabetic'; g.textAlign = 'left';
   g.fillText(o.title, G.L, 12);
   if (!o.q) { g.fillStyle = '#9c9ca3'; g.fillText('loading…', G.L + 6, G.T + 16); return; }
-  g.drawImage(paint(o.nx, ny, o.key, o.q, o.ref), G.L, G.T, G.W, G.H);
-  const X = (x) => G.L + (x / o.nx) * G.W;
-  const Y = (depth) => G.T + ((depth - dz[0]) / (dz[ny - 1] - dz[0]) * (ny - 1) + 0.5) / ny * G.H;
+  g.drawImage(paint(o.nx, o.ny, o.key, o.q, o.ref), G.L, G.T, G.W, G.H);
+  const X = (x) => G.L + (x / o.nx) * G.W, Y = (y) => G.T + (y / o.ny) * G.H;
 
   g.save(); g.beginPath(); g.rect(G.L, G.T, G.W, G.H); g.clip();
-  for (const cv of o.curves || []) {
-    g.beginPath(); let pen = false;
-    for (let i = 0; i < o.nx; i++) {
-      const d = cv.y(i);
-      if (!Number.isFinite(d)) { pen = false; continue; }
-      pen ? g.lineTo(X(i + 0.5), Y(d)) : g.moveTo(X(i + 0.5), Y(d)); pen = true;
-    }
-    g.strokeStyle = '#fff'; g.lineWidth = 1.3; g.setLineDash(cv.dash || []); g.stroke();
+  for (const l of o.hlines || []) {
+    g.beginPath(); g.moveTo(G.L, Y(l.y)); g.lineTo(G.L + G.W, Y(l.y));
+    g.strokeStyle = l.color; g.lineWidth = l.width || 1.5; g.setLineDash(l.dash || []); g.stroke();
   }
-  for (const m of o.marks || []) {
-    g.beginPath(); g.moveTo(X(m.x), G.T); g.lineTo(X(m.x), G.T + G.H);
-    g.strokeStyle = '#fff9'; g.lineWidth = 1; g.setLineDash([2, 3]); g.stroke();
-    g.fillStyle = '#fff'; g.font = '10px system-ui'; g.textAlign = 'left'; g.fillText(m.label, X(m.x) + 3, G.T + G.H - 5);
-  }
-  for (const r of o.rects || []) {
-    g.strokeStyle = C.date; g.lineWidth = 2; g.setLineDash([6, 4]);
-    g.strokeRect(X(r.x0) + 1, G.T + 1, X(r.x1) - X(r.x0) - 2, G.H - 2);
-  }
-  for (const l of o.lines || []) {
+  for (const l of o.vlines || []) {
     g.beginPath(); g.moveTo(X(l.x), G.T); g.lineTo(X(l.x), G.T + G.H);
     g.strokeStyle = l.color; g.lineWidth = l.width || 2; g.setLineDash(l.dash || []); g.stroke();
   }
-  if (o.frame) { g.setLineDash([]); g.strokeStyle = '#fff'; g.lineWidth = 1.5; g.strokeRect(X(o.frame.x0), G.T + 1, X(o.frame.x1) - X(o.frame.x0), G.H - 2); }
+  if (o.col) { g.setLineDash([]); g.strokeStyle = '#fff'; g.lineWidth = 1.5; g.strokeRect(X(o.col.x0), G.T + 1, X(o.col.x1) - X(o.col.x0), G.H - 2); }
   g.restore();
 
   g.setLineDash([]); g.strokeStyle = '#5a5a60'; g.lineWidth = 1; g.strokeRect(G.L + 0.5, G.T + 0.5, G.W - 1, G.H - 1);
   g.fillStyle = '#b4b4ba'; g.font = '10px system-ui';
   g.textAlign = 'right'; g.textBaseline = 'middle';
-  for (let d = 0; d <= dz[ny - 1]; d += 50) if (d >= dz[0]) g.fillText(d, G.L - 4, Y(d));
-  g.fillText(`${dz[0]} m`, G.L - 4, Y(dz[0]) + 3);
+  for (const r of rows) g.fillText(o.ylab(r), G.L - 4, Y(r + 0.5));
   g.textAlign = 'center'; g.textBaseline = 'top';
-  for (const t of o.ticks) { g.fillRect(X(t.x), G.T + G.H, 1, 3); g.fillText(t.label, X(t.x), G.T + G.H + 5); }
-
-  // colour bar
-  const v = V[o.key], cm = S.anomaly ? CM.balance : CM[v.cmap], bx = G.L + G.W + 8;
-  for (let y = 0; y < G.H; y++) { g.fillStyle = css(cm[Math.round((1 - y / (G.H - 1)) * 255)]); g.fillRect(bx, G.T + y, 9, 1); }
-  const [lo, hi] = S.anomaly ? [-v.aclim, v.aclim] : v.clim, f = S.anomaly ? fmtD : fmt;
-  const mid = S.anomaly || !v.log ? (lo + hi) / 2 : Math.sqrt(lo * hi);
-  g.fillStyle = '#d0d0d6';
-  g.textAlign = 'left'; g.textBaseline = 'top'; g.fillText(f(o.key, hi), bx + 12, G.T);
-  g.textBaseline = 'middle'; g.fillText(f(o.key, mid), bx + 12, G.T + G.H / 2);
-  g.textBaseline = 'bottom'; g.fillText(f(o.key, lo), bx + 12, G.T + G.H);
+  for (const t of o.xticks) { g.fillRect(X(t.x), G.T + G.H, 1, 3); g.fillText(t.label, X(t.x), G.T + G.H + 5); }
+  colourbarV(g, G, o.key);
 }
 
-function kmTicks() {
-  const d = M.along.dist, total = d[d.length - 1], step = total > 2500 ? 500 : total > 1000 ? 250 : 100, out = [];
-  let p = 0;
-  for (let km = 0; km <= total; km += step) {
-    while (p < d.length - 1 && d[p + 1] < km) p++;
-    out.push({ x: p + 0.5 + (p < d.length - 1 ? (km - d[p]) / (d[p + 1] - d[p]) : 0), label: km ? `${km}` : '0 km' });
+/* Line chart of one value per time step: o = {key, title, values (NaN = no data), xticks, cur, tip, click} */
+function drawSeries(c, o) {
+  const [g, w, h] = fit(c);
+  if (!w) return;
+  const G = { L: 52, T: 18, W: w - 52 - 58, H: h - 18 - 20 }, n = o.values.length;
+  o.nx = n; o.ny = 1; o.ok = true; c._o = o; c._g = G;
+  g.font = '11px system-ui'; g.fillStyle = '#e8e8ea'; g.textBaseline = 'alphabetic'; g.textAlign = 'left';
+  g.fillText(o.title, G.L, 12);
+  const fin = [...o.values].filter(Number.isFinite);
+  g.strokeStyle = '#5a5a60'; g.lineWidth = 1; g.strokeRect(G.L + 0.5, G.T + 0.5, G.W - 1, G.H - 1);
+  if (!fin.length) { g.fillStyle = '#9c9ca3'; g.fillText(o.loading ? 'loading…' : 'no data at this point', G.L + 6, G.T + 16); return; }
+  let lo = Math.min(...fin), hi = Math.max(...fin);
+  if (hi - lo < 1e-12) {                            // a flat series: centre it in a tenth of the colour range
+    const v = V[o.key], half = 0.05 * (S.anomaly ? 2 * v.aclim : Math.abs(v.clim[1] - v.clim[0])) || 0.5 * (Math.abs(lo) || 1);
+    lo -= half; hi += half;
   }
-  return out;
+  const pad = (hi - lo) * 0.08; lo -= pad; hi += pad;
+  const X = (i) => G.L + ((i + 0.5) / n) * G.W, Y = (v) => G.T + ((hi - v) / (hi - lo)) * G.H;
+  g.save(); g.beginPath(); g.rect(G.L, G.T, G.W, G.H); g.clip();
+  g.strokeStyle = '#3b3b3f'; g.lineWidth = 1;
+  for (const f of [0.25, 0.5, 0.75]) { g.beginPath(); g.moveTo(G.L, G.T + f * G.H); g.lineTo(G.L + G.W, G.T + f * G.H); g.stroke(); }
+  if (S.anomaly && lo < 0 && hi > 0) { g.strokeStyle = '#77777c'; g.beginPath(); g.moveTo(G.L, Y(0)); g.lineTo(G.L + G.W, Y(0)); g.stroke(); }
+  g.beginPath(); g.moveTo(X(o.cur), G.T); g.lineTo(X(o.cur), G.T + G.H); g.strokeStyle = C.time; g.lineWidth = 1.5; g.setLineDash([5, 4]); g.stroke(); g.setLineDash([]);
+  g.beginPath(); let pen = false;
+  o.values.forEach((v, i) => { if (!Number.isFinite(v)) { pen = false; return; } pen ? g.lineTo(X(i), Y(v)) : g.moveTo(X(i), Y(v)); pen = true; });
+  g.strokeStyle = C.point; g.lineWidth = 1.8; g.stroke();
+  if (n <= 80) o.values.forEach((v, i) => { if (Number.isFinite(v)) { g.beginPath(); g.arc(X(i), Y(v), i === o.cur ? 4 : 2.2, 0, 7); g.fillStyle = i === o.cur ? '#fff' : C.point; g.fill(); } });
+  g.restore();
+  const f = S.anomaly ? fmtD : fmt;
+  g.fillStyle = '#b4b4ba'; g.font = '10px system-ui'; g.textAlign = 'right'; g.textBaseline = 'middle';
+  for (const t of [0, 0.5, 1]) { const v = hi - t * (hi - lo); g.fillText(f(o.key, v), G.L - 4, G.T + t * G.H); }
+  g.textAlign = 'center'; g.textBaseline = 'top';
+  for (const t of o.xticks) { g.fillRect(G.L + (t.x / n) * G.W, G.T + G.H, 1, 3); g.fillText(t.label, G.L + (t.x / n) * G.W, G.T + G.H + 5); }
+  const cur = o.values[o.cur];
+  g.textAlign = 'left'; g.fillStyle = '#e8e8ea'; g.font = '600 11px system-ui';
+  g.fillText(Number.isFinite(cur) ? `${f(o.key, cur)}${unitsOf(o.key)}` : '–', G.L + G.W + 8, G.T);
 }
 
 function drawSections() {
-  const A = M.along, np = A.npix, nz = A.depths.length, per = nz * np, nt = M.dates.length;
-  const diag = get(`diag_b${A.boxes[S.box]}`);
-  const diagCurves = (key, tOf) => {
-    if (!diag || S.anomaly) return [];
-    const out = [{ y: (i) => diag[tOf(i) * np + i] }];                       // mixed-layer depth
-    if (key === 'chlorophyll') out.push({ y: (i) => diag[nt * np + tOf(i) * np + i], dash: [2, 3] });   // deep chlorophyll maximum
-    return out;
-  };
-  const sp = stormPixel(), ticks = kmTicks(), boxTxt = `${A.box_npix[S.box]} px`;
-  const place = (p) => `pixel ${p} · ${A.dist[p].toFixed(0)} km · ${A.lat[p].toFixed(2)}°N ${A.lon[p].toFixed(2)}°E`;
-  const onDay = []; A.passage_day.forEach((d, p) => { if (d === S.date) onDay.push(p); });
+  if (!$('#right').offsetParent) return;           // panel hidden
+  const pi = S.pi, pj = S.pj, k0 = pj * NX + pi, L = level();
+  const other = S.vax === 'z' ? tLabel(S.time) : (NZ > 1 ? zLabel(L) : '');
+  const lonTicks = degTicks(NX, lonOf, fmtLon), latTicks = degTicks(NY, latOf, fmtLat);
+  const pointTxt = `${fmtLat(latOf(pj))} ${fmtLon(lonOf(pi))}`;
+  const open = (id) => $(`#${id}`).closest('details').open && !$(`#${id}`).closest('details').hidden;
 
-  document.querySelectorAll('#sec-date canvas').forEach((c) => {
-    const key = c._key, D = alongOf(key), o = S.date * per;
+  if (open('sec-we')) document.querySelectorAll('#sec-we canvas').forEach((c) => {
+    const key = c._key, s = slab(key);
     drawSection(c, {
-      key, nx: np, ticks, title: `${titleOf(key)} · ${M.dates[S.date]} · ${boxTxt}`,
-      q: D && ((i, j) => D[o + j * np + i]), ref: (i, j) => D[j * np + i],
-      curves: diagCurves(key, () => S.date),
-      lines: [
-        ...(onDay.length ? [{ x: onDay[0], color: C.date, dash: [5, 4], width: 1.3 }, { x: onDay[onDay.length - 1] + 1, color: C.date, dash: [5, 4], width: 1.3 }] : []),
-        { x: sp + 0.5, color: C.date }, { x: S.pixel + 0.5, color: C.pixel }],
-      tip: (i, j) => `${place(i)} · ${A.depths[j]} m · ${readout(key, D[o + j * np + i], D[j * np + i])}`,
-      click: setPixel,
+      key, nx: NX, ny: s.n, title: `${titleOf(key)} · ${fmtLat(latOf(pj))}${other ? ` · ${other}` : ''}`,
+      q: s.at && ((i, j) => s.at(j, pj, i)), ref: s.ref && ((i, j) => s.ref(j, pj, i)),
+      xticks: lonTicks, ylab: s.short,
+      vlines: [{ x: pi + 0.5, color: C.point }], hlines: s.n > 1 ? [{ y: s.cur + 0.5, color: C.time, dash: [5, 4], width: 1.3 }] : [],
+      tip: (i, j) => `${fmtLon(lonOf(i))} · ${s.label(j)} · ${readout(key, s.at(j, pj, i), s.ref(j, pj, i))}`,
+      click: (i, j) => { S.pi = i; s.set(j); },
     });
   });
-
-  const p = S.pixel, passX = (T.passage[p] - T.day0) / 864e5;
-  document.querySelectorAll('#sec-pixel canvas').forEach((c) => {
-    const key = c._key, D = alongOf(key);
+  if (open('sec-sn')) document.querySelectorAll('#sec-sn canvas').forEach((c) => {
+    const key = c._key, s = slab(key);
     drawSection(c, {
-      key, nx: nt, title: `${titleOf(key)} · ${place(p)}`,
-      ticks: M.dates.map((d, i) => ({ x: i + 0.5, label: dMon(d) })).filter((_, i) => i % 2 === 0),
-      q: D && ((i, j) => D[i * per + j * np + p]), ref: (i, j) => D[j * np + p],
-      curves: (diag && !S.anomaly) ? [{ y: (i) => diag[i * np + p] }, ...(key === 'chlorophyll' ? [{ y: (i) => diag[nt * np + i * np + p], dash: [2, 3] }] : [])] : [],
-      lines: [{ x: passX, color: C.date, dash: [5, 4] }],
-      frame: { x0: S.date, x1: S.date + 1 },
-      tip: (i, j) => `${M.dates[i]} · ${A.depths[j]} m · ${readout(key, D[i * per + j * np + p], D[j * np + p])}`,
-      click: setDate,
+      key, nx: NY, ny: s.n, title: `${titleOf(key)} · ${fmtLon(lonOf(pi))}${other ? ` · ${other}` : ''}`,
+      q: s.at && ((i, j) => s.at(j, i, pi)), ref: s.ref && ((i, j) => s.ref(j, i, pi)),
+      xticks: latTicks, ylab: s.short,
+      vlines: [{ x: pj + 0.5, color: C.point }], hlines: s.n > 1 ? [{ y: s.cur + 0.5, color: C.time, dash: [5, 4], width: 1.3 }] : [],
+      tip: (i, j) => `${fmtLat(latOf(i))} · ${s.label(j)} · ${readout(key, s.at(j, i, pi), s.ref(j, i, pi))}`,
+      click: (i, j) => { S.pj = i; s.set(j); },
     });
   });
-
-  const marks = [];
-  for (let i = 1; i < np; i++) if (A.passage_day[i] !== A.passage_day[i - 1] && A.passage_day[i] >= 0) marks.push({ x: i, label: dMon(M.dates[A.passage_day[i]]) });
-  document.querySelectorAll('#sec-passage canvas').forEach((c) => {
-    const key = c._key, D = alongOf(key), pd = A.passage_day;
+  if (NT < 2) return;
+  const series = (key) => { const a = []; for (let t = 0; t < NT; t++) a.push(vol(key, t)); return a; };
+  if (NZ > 1 && open('sec-tz')) document.querySelectorAll('#sec-tz canvas').forEach((c) => {
+    const key = c._key, A = series(key), R = A[0];
     drawSection(c, {
-      key, nx: np, ticks, marks, title: `${titleOf(key)} · day of passage · ${boxTxt}`,
-      q: D && ((i, j) => (pd[i] < 0 ? NODATA : D[pd[i] * per + j * np + i])), ref: (i, j) => D[j * np + i],
-      curves: diagCurves(key, (i) => Math.max(pd[i], 0)),
-      rects: onDay.length ? [{ x0: onDay[0], x1: onDay[onDay.length - 1] + 1 }] : [],
-      lines: [{ x: S.pixel + 0.5, color: C.pixel }],
-      tip: (i, j) => `${place(i)} · ${pd[i] < 0 ? 'outside the period' : M.dates[pd[i]]} · ${A.depths[j]} m · ${pd[i] < 0 ? '' : readout(key, D[pd[i] * per + j * np + i], D[j * np + i])}`,
-      click: setPixel,
+      key, nx: NT, ny: NZ, title: `${titleOf(key)} · ${pointTxt}`,
+      q: (i, j) => (A[i] ? A[i][j * PER + k0] : NODATA), ref: (i, j) => (R ? R[j * PER + k0] : NODATA),
+      xticks: timeTicks(), ylab: zShort, col: { x0: S.time, x1: S.time + 1 },
+      hlines: [{ y: L + 0.5, color: C.time, dash: [5, 4], width: 1.3 }],
+      tip: (i, j) => `${tLabel(i)} · ${zLabel(j)} · ${A[i] ? readout(key, A[i][j * PER + k0], R && R[j * PER + k0]) : 'loading'}`,
+      click: (i, j) => { S.time = clamp(i, 0, NT - 1); setLevel(j); },
+    });
+  });
+  if (open('sec-ts')) document.querySelectorAll('#sec-ts canvas').forEach((c) => {
+    const key = c._key, A = series(key), dec = V[key].dec, o = L * PER + k0;
+    const val = (a) => (a && a[o] <= M.levels ? dec[a[o]] : NaN);
+    const r = S.anomaly ? val(A[0]) : 0, values = A.map((a) => val(a) - r);
+    drawSeries(c, {
+      key, values, cur: S.time, loading: !A.every(Boolean), xticks: timeTicks(),
+      title: `${titleOf(key)} · ${pointTxt}${NZ > 1 ? ` · ${zLabel(L)}` : ''}`,
+      tip: (i) => `${tLabel(i)} · ${Number.isFinite(values[i]) ? `${(S.anomaly ? fmtD : fmt)(key, values[i])}${unitsOf(key)}` : A[i] ? 'no data' : 'loading'}`,
+      click: (i) => setTime(i),
     });
   });
 }
 
 /* ------------------------------------------------------------------ side panel */
 function buildSide() {
+  const info = $('#ds-info');
+  info.replaceChildren(
+    el('div', { className: 'ds-title', textContent: M.title }),
+    ...(M.description ? [el('div', { textContent: M.description })] : []),
+    el('div', { textContent: `${NT} time step${NT > 1 ? 's' : ''} · ${NZ} level${NZ > 1 ? 's' : ''} · ${NY} × ${NX} cells` }),
+    el('div', { textContent: `${fmtLon(Math.max(T.W, -180), 1)} – ${fmtLon(Math.min(T.E, 180), 1)}, ${fmtLat(Math.max(T.Sth, -90), 1)} – ${fmtLat(Math.min(T.N, 90), 1)}` }),
+    ...(NT > 1 ? [el('div', { textContent: `${tLabel(0)} → ${tLabel(NT - 1)}` })] : []),
+    ...(M.source ? [el('div', { className: 'src', textContent: `source: ${M.source}` })] : []),
+    ...(M.notes && M.notes.length ? [el('details', { className: 'notes' }, el('summary', { textContent: `${M.notes.length} processing note${M.notes.length > 1 ? 's' : ''}` }),
+      el('ul', {}, ...M.notes.map((n) => el('li', { textContent: n }))))] : []),
+  );
   const vl = $('#var-list'); vl.replaceChildren();
   for (const [key, v] of Object.entries(V)) {
-    const cb = el('input', { type: 'checkbox', checked: S.shown.has(key), title: 'Show in level plots and sections' });
+    const cb = el('input', { type: 'checkbox', checked: S.shown.has(key), title: 'Show in the level plots and the sections' });
     cb.onchange = () => { cb.checked ? S.shown.add(key) : S.shown.delete(key); S.shown = new Set(Object.keys(V).filter((k) => S.shown.has(k))); buildLevels(); buildSections(); render(); };
     const sw = el('span', { className: 'swatch' }); sw.style.background = gradient(v.cmap);
-    const name = el('span', { className: 'name', textContent: v.label, title: 'Show on the map' });
+    const name = el('span', { className: 'name', textContent: v.label, title: `${v.long_name || v.name}${v.units ? ` (${v.units})` : ''} · click: show on the map` });
     name.onclick = () => { S.active = key; buildSide(); render(); };
     vl.append(el('li', { className: key === S.active ? 'active' : '' }, cb, sw, name));
   }
-  const dl = $('#depth-list'); dl.replaceChildren();
-  S.depths.forEach((d, slot) => {
-    const rb = el('input', { type: 'radio', name: 'mapdepth', checked: slot === S.mapSlot, title: 'Show this level on the map' });
-    rb.onchange = () => { S.mapSlot = slot; buildSide(); render(); };
-    dl.append(el('li', { className: slot === S.mapSlot ? 'active' : '' }, rb, el('span', { className: 'name', textContent: `Level ${slot + 1}` }), depthSelect(slot)));
-  });
-  const bs = $('#box-seg'); bs.replaceChildren();
-  M.along.box_npix.forEach((n, i) => {
-    const b = el('button', { textContent: `${n} px`, className: i === S.box ? 'on' : '' });
-    b.onclick = () => { S.box = i; buildSide(); render(); };
-    bs.append(b);
-  });
-  const g = $('#box-icon').getContext('2d'), k = M.along.boxes[S.box];
-  g.clearRect(0, 0, 60, 60);
-  for (let j = 0; j < 5; j++) for (let i = 0; i < 5; i++) {
-    const inside = Math.abs(i - 2) <= k && Math.abs(j - 2) <= k;
-    g.fillStyle = i === 2 && j === 2 ? C.pixel : inside ? '#2fd3e055' : '#3b3b3f';
-    g.fillRect(i * 12 + 1, j * 12 + 1, 10, 10);
+  $('#levels-box').hidden = NZ < 2;
+  if (NZ > 1) {
+    $('#levels-title').textContent = `${M.z.label} levels`;
+    const dl = $('#level-list'); dl.replaceChildren();
+    S.levels.forEach((d, slot) => {
+      const rb = el('input', { type: 'radio', name: 'maplevel', checked: slot === S.mapSlot, title: 'Show this level on the map' });
+      rb.onchange = () => { S.mapSlot = slot; buildSide(); render(); };
+      dl.append(el('li', { className: slot === S.mapSlot ? 'active' : '' }, rb, el('span', { className: 'name', textContent: `Level ${slot + 1}` }), levelSelect(slot)));
+    });
   }
   const ll = $('#layer-list'); ll.replaceChildren();
-  const names = { field: '4DMED field', track: 'Storm track', storm: 'Storm position', pixel: 'Selected pixel + averaging box', ...(L_.argo ? { argo: 'Argo profiles (validation)' } : {}), domain: 'Data domain', osm: 'OpenStreetMap' };
-  const dots = { track: C.track, storm: '#fff', pixel: C.pixel, argo: '#ffb000' };
+  const names = {
+    field: 'Data field', ...(M.paths.length ? { paths: M.paths.length > 1 ? 'Paths' : M.paths[0].name || 'Path' } : {}),
+    ...(timedPaths().length ? { position: 'Position on the path at the selected time' } : {}),
+    point: 'Selected point and its sections', domain: 'Data domain', osm: 'OpenStreetMap',
+  };
+  const dots = { paths: C.path, position: '#fff', point: C.point };
   for (const [key, label] of Object.entries(names)) {
     const cb = el('input', { type: 'checkbox', checked: S.layers[key] });
     cb.onchange = () => { S.layers[key] = cb.checked; render(); };
@@ -556,36 +617,34 @@ function buildSide() {
     ll.append(el('li', {}, cb, mark, el('span', { textContent: label })));
   }
   document.querySelectorAll('#mode-seg button').forEach((b) => b.classList.toggle('on', (b.dataset.v === '1') === S.anomaly));
+  document.querySelectorAll('#vax-seg button, #cube-vax button').forEach((b) => b.classList.toggle('on', b.dataset.v === S.vax));
+  document.querySelectorAll('.vax-word').forEach((s) => { s.textContent = vaxWord(); });
 }
 
 function drawInfo() {
-  const A = M.along, p = S.pixel;
-  $('#pixel-info').innerHTML = `<b>#${p}</b> · ${A.lat[p].toFixed(3)}°N ${A.lon[p].toFixed(3)}°E${A.ocean[p] ? '' : ' · land'}<br>` +
-    `${A.dist[p].toFixed(0)} km along the track<br>storm passage ${esc(A.passage[p].slice(0, 16).replace('T', ' '))} UTC`;
-  $('#px-slider').value = p;
-  $('#date-val').textContent = dmy(M.dates[S.date]);
-  $('#track-val').textContent = `${dmy(M.track.t[S.track])} ${M.track.t[S.track].slice(11, 16)}`;
-  $('#pl-date input').value = S.date;
-  $('#pl-track input').value = S.track;
+  const lo = lonOf(S.pi), la = latOf(S.pj), Q = files.get(`${S.active}_t${S.time}`), R = files.get(`${S.active}_t0`), k = at(level(), S.pj, S.pi);
+  $('#point-info').replaceChildren(
+    el('b', { textContent: `${fmtLat(la, 3)} ${fmtLon(lo, 3)}` }), el('br'),
+    `cell ${S.pi}, ${S.pj} · ${V[S.active].label}: ${Q ? readout(S.active, Q[k], R && R[k]) : '…'}`,
+  );
+  $('#pi-slider').value = S.pi; $('#pj-slider').value = S.pj;
+  $('#time-val').textContent = M.time.missing ? '–' : tLabel(S.time);
+  $('#level-val').textContent = zLabel(level());
+  $('#pl-time input[type=range]').value = S.time;
+  $('#pl-level input[type=range]').value = level();
 }
 
 /* ------------------------------------------------------------------ state changes */
-function setPixel(p) { S.pixel = clamp(p, 0, M.along.npix - 1); render(); }
-function setDate(i) {
-  S.date = clamp(i, 0, M.dates.length - 1);
-  if (S.lock) {                       // keep the storm on the selected day: first track point of that day, or the nearest end of the track
-    const t = M.track.t, day = M.dates[S.date];
-    if (t[S.track].slice(0, 10) !== day) {
-      const k = t.findIndex((x) => x.slice(0, 10) === day);
-      S.track = k >= 0 ? k : day < t[0].slice(0, 10) ? 0 : t.length - 1;
-    }
-  }
-  render();
+function setPoint(i, j) { S.pi = clamp(i, 0, NX - 1); S.pj = clamp(j, 0, NY - 1); render(); }
+function setTime(t) { S.time = clamp(t, 0, NT - 1); render(); }
+function setLevel(k) {
+  const v = clamp(k, 0, NZ - 1);
+  if (v === level()) { render(); return; }
+  S.levels[S.mapSlot] = v; buildSide(); buildLevels(); render();
 }
-function setTrack(i) {
-  S.track = clamp(i, 0, M.track.t.length - 1);
-  if (S.lock) { const d = M.dates.indexOf(M.track.t[S.track].slice(0, 10)); if (d >= 0) S.date = d; }
-  render();
+function setVax(v) {
+  if (v === 'z' && NZ < 2) return;
+  S.vax = v; buildSide(); render();
 }
 
 const ICONS = {
@@ -595,7 +654,6 @@ const ICONS = {
 };
 const svg = (name) => `<svg viewBox="0 0 16 16"><path d="${ICONS[name]}"/></svg>`;
 
-const players = [];       // stop functions, date player first. Both may run together only when the date does not follow the track
 function buildPlayer(root, { count, value, set, step, interval }) {
   const st = { timer: null, loop: true };
   const slider = root.querySelector('input[type=range]'), btns = root.querySelector('.pl-btns');
@@ -608,7 +666,6 @@ function buildPlayer(root, { count, value, set, step, interval }) {
   mk('prev', 'Previous', () => set(value() - 1));
   const playB = mk('play', 'Play / pause', () => {
     if (st.timer) return stop();
-    if (S.lock) for (const other of players) other();     // linked sliders: one clock is enough, two would fight
     if (value() >= count - 1) set(0);
     playB.innerHTML = svg('pause');
     st.timer = setInterval(() => {
@@ -617,7 +674,6 @@ function buildPlayer(root, { count, value, set, step, interval }) {
   });
   mk('next', 'Next', () => set(value() + 1));
   mk('last', 'Last', () => set(count - 1));
-  players.push(() => { if (st.timer) stop(); });
   const loopB = mk('loop', 'Loop', () => { st.loop = !st.loop; loopB.classList.toggle('on', st.loop); });
   loopB.classList.add('on');
 }
@@ -640,14 +696,13 @@ function render() {
     queued = false;
     drawInfo(); drawMap(); drawLevels(); drawSections();
     if (typeof draw3D === 'function') draw3D();
-    if (typeof drawValidation === 'function') drawValidation();
   });
 }
 
 /* Resizable / hideable panels; the layout is remembered in the browser. */
 function setupLayout() {
-  const mainEl = document.querySelector('main'), KEY = 'medicane-layout';
-  const L = { wl: 250, wr: Math.max(380, Math.round(window.innerWidth * 0.36)), left: true, right: true, sech: 168 };
+  const mainEl = document.querySelector('main'), KEY = 'datacube-layout';
+  const L = { wl: 260, wr: Math.max(380, Math.round(window.innerWidth * 0.36)), left: true, right: true, sech: 168 };
   try { Object.assign(L, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { /* no storage */ }
   const apply = () => {
     // never let the side panels squeeze the centre below 340 px, whatever the window size
@@ -684,44 +739,56 @@ function setupLayout() {
 }
 
 async function main() {
-  const index = await (await fetch('data/index.json')).json();
-  const wanted = new URLSearchParams(location.search).get('storm');
-  const storm = index.find((s) => s.id === wanted) || index[0];
-  BASE = `data/${storm.id}/`;
+  const index = await (await fetch('cubes/index.json', { cache: 'no-cache' })).json();
+  if (!Array.isArray(index) || !index.length) throw new Error('No cube yet: cubes/index.json is empty.');
+  const params = new URLSearchParams(location.search), wanted = params.get('cube');
+  const cube = index.find((s) => s.id === wanted) || index[0];
+  BASE = `cubes/${encodeURIComponent(cube.id)}/`;
   M = await (await fetch(`${BASE}meta.json`, { cache: 'no-cache' })).json();   // re-exports must show up on reload
-  document.title = `Medicane ${M.storm} · ocean response explorer`;
-  $('#storm-name').textContent = M.storm;
+  if (M.format !== 1) throw new Error(`${cube.id}: unknown format ${esc(M.format)} (re-export it with python -m datacube)`);
+  M.paths = Array.isArray(M.paths) ? M.paths : [];
+  NT = M.time.values.length; NZ = M.z ? M.z.values.length : 1; NY = M.grid.nlat; NX = M.grid.nlon; PER = NX * NY;
+  document.title = `${M.title} · datacube explorer`;
+  $('#cube-title').textContent = M.title;
+  $('#cube-sub').textContent = 'datacube explorer';
   if (index.length > 1) {
-    const sel = $('#storm-select');
-    sel.append(...index.map((s) => el('option', { value: s.id, textContent: s.name, selected: s.id === storm.id })));
-    sel.onchange = () => { location.search = `?storm=${sel.value}`; };
+    const sel = $('#cube-select');
+    sel.append(...index.map((s) => el('option', { value: s.id, textContent: s.title || s.id, selected: s.id === cube.id })));
+    sel.onchange = () => { location.search = `?cube=${encodeURIComponent(sel.value)}`; };
     sel.parentElement.hidden = false;
   }
-  prepareColours(); prepareTime();
+  prepareColours(); prepareGeo();
 
   const keys = Object.keys(V);
-  S.shown = new Set(['temperature', 'salinity'].filter((k) => V[k]));
-  if (!S.shown.size) S.shown.add(keys[0]);
-  S.active = [...S.shown][0];
-  const pv = new URLSearchParams(location.search).get('var');                // ?var=speed_geo ...
+  S.shown = new Set(keys.slice(0, 2));
+  S.active = keys[0];
+  const pv = params.get('var');
   // own keys only: ?var=constructor must not pick up Object.prototype
   if (pv !== null && Object.hasOwn(V, pv)) { S.active = pv; S.shown = new Set(keys.filter((k) => k === pv || S.shown.has(k))); }
-  const md = M.map.depths;
-  S.depths = [3, 30, 100].map((d) => (md.includes(d) ? d : null));
-  if (S.depths.includes(null)) S.depths = [md[0], md[Math.floor(md.length / 2)], md[md.length - 1]];
-  const ocean = M.along.ocean.map((o, i) => (o ? i : -1)).filter((i) => i >= 0);
-  S.pixel = ocean[Math.floor(ocean.length / 3)] || 0;
-  S.track = Math.floor(M.track.t.length / 2);
-  S.date = Math.max(M.dates.indexOf(M.track.t[S.track].slice(0, 10)), 0);
+  S.levels = NZ > 1 ? evenly(NZ, 3) : [0];
+  S.vax = NZ > 1 ? 'z' : 'time';
+  for (const k of Object.keys(S.layers)) if ((k === 'paths' && !M.paths.length) || (k === 'position' && !timedPaths().length)) S.layers[k] = false;
+  // start where something happens: the middle of the first timed path, else the centre of the domain
+  const tp = timedPaths()[0];
+  if (tp) {
+    const mid = (tp.ms[0] + tp.ms[tp.ms.length - 1]) / 2;
+    S.time = T.ms.reduce((b, x, i) => (Math.abs(x - mid) < Math.abs(T.ms[b] - mid) ? i : b), 0);
+    const pos = pathPosition(tp) || [tp.lat[0], tp.lon[0]];
+    [S.pi, S.pj] = nearestCell(pos[1], pos[0]);
+  } else [S.pi, S.pj] = [Math.floor(NX / 2), Math.floor(NY / 2)];
 
-  $('#mode-anom').textContent = `Change since ${dMon(M.dates[0])}`;
-  document.querySelectorAll('#mode-seg button').forEach((b) => { b.onclick = () => { S.anomaly = b.dataset.v === '1'; buildSide(); buildLevels(); render(); }; });
-  $('#px-slider').max = M.along.npix - 1;
-  $('#px-slider').oninput = (e) => setPixel(+e.target.value);
-  $('#px-prev').onclick = () => setPixel(S.pixel - 1);
-  $('#px-next').onclick = () => setPixel(S.pixel + 1);
-  $('#px-storm').onclick = () => setPixel(stormPixel());
-  $('#lock').onchange = (e) => { S.lock = e.target.checked; if (S.lock) { players[0](); setTrack(S.track); } };
+  $('#mode-anom').textContent = `Change since ${NT > 1 ? tShort(0) : '…'}`;
+  $('#mode-anom').disabled = NT < 2;
+  document.querySelectorAll('#mode-seg button').forEach((b) => { b.onclick = () => { if (b.disabled) return; S.anomaly = b.dataset.v === '1'; buildSide(); buildLevels(); render(); }; });
+  $('#vax-row').hidden = NZ < 2 || NT < 2;
+  document.querySelectorAll('#vax-seg button, #cube-vax button').forEach((b) => { b.onclick = () => setVax(b.dataset.v); });
+  $('#pi-slider').max = NX - 1; $('#pj-slider').max = NY - 1;
+  $('#pi-slider').oninput = (e) => setPoint(+e.target.value, S.pj);
+  $('#pj-slider').oninput = (e) => setPoint(S.pi, +e.target.value);
+  $('#pi-prev').onclick = () => setPoint(S.pi - 1, S.pj); $('#pi-next').onclick = () => setPoint(S.pi + 1, S.pj);
+  $('#pj-prev').onclick = () => setPoint(S.pi, S.pj - 1); $('#pj-next').onclick = () => setPoint(S.pi, S.pj + 1);
+  $('#pt-path').hidden = !tp;
+  $('#pt-path').onclick = () => { for (const p of timedPaths()) { const pos = pathPosition(p); if (pos) { setPoint(...nearestCell(pos[1], pos[0])); return; } } };
   document.querySelectorAll('#centre-tabs .tab').forEach((t) => {
     t.onclick = () => {
       document.querySelectorAll('#centre-tabs .tab').forEach((x) => x.classList.toggle('on', x === t));
@@ -733,11 +800,15 @@ async function main() {
   document.querySelectorAll('#sections details').forEach((d) => d.addEventListener('toggle', render));
   window.addEventListener('resize', render);
 
-  buildPlayer($('#pl-date'), { count: M.dates.length, value: () => S.date, set: setDate, step: 1, interval: 1200 });
-  buildPlayer($('#pl-track'), { count: M.track.t.length, value: () => S.track, set: setTrack, step: 3, interval: 150 });
+  $('#time-name').textContent = M.time.missing ? 'Time' : M.time.label;
+  $('#pl-time').hidden = NT < 2;
+  $('#pl-level').hidden = NZ < 2;
+  $('#level-name').textContent = M.z ? M.z.label : 'Level';
+  if (NT > 1) buildPlayer($('#pl-time'), { count: NT, value: () => S.time, set: setTime, step: 1, interval: 700 });
+  if (NZ > 1) buildPlayer($('#pl-level'), { count: NZ, value: level, set: setLevel, step: 1, interval: 350 });
   buildMap(); buildSide(); buildLevels(); buildSections();
   setupLayout();
-  const tab = new URLSearchParams(location.search).get('tab');          // ?tab=map | levels | cube
+  const tab = params.get('tab');          // ?tab=map | levels | cube
   // compare with the existing tabs instead of building a CSS selector from the URL
   const tabEl = [...document.querySelectorAll('#centre-tabs .tab')].find((t) => t.dataset.pane === `${tab}-pane`);
   if (tabEl) tabEl.onclick();
@@ -746,7 +817,7 @@ async function main() {
 
 main().catch((e) => {
   console.error(e);
-  document.querySelector('main').innerHTML = `<div class="fatal"><h3>Could not load the dashboard data</h3><p>${esc(e && e.message ? e.message : e)}</p>
-    <p>Serve this folder over HTTP (<code>python -m http.server -d dashboard 8000</code>) and export a storm first
-    (<code>python dashboard/export_data.py outputs/ianos</code>).</p></div>`;
+  document.querySelector('main').innerHTML = `<div class="fatal"><h3>Could not load the cube</h3><p>${esc(e && e.message ? e.message : e)}</p>
+    <p>Build a cube first (<code>python -m datacube demo</code>, or <code>python -m datacube build &lt;file&gt; --id &lt;name&gt;</code>),
+    then serve this folder over HTTP (<code>python -m datacube serve</code>).</p></div>`;
 });

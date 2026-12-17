@@ -1,6 +1,0 @@
-# Medicane Ianos on its 5-minute DeMeTrA track: the run that produced outputs/ianos.
-# The other inputs keep the values of the notebook's configuration cell.
-STORM_NAME: Ianos
-TRACK_CSV:
-  class: File
-  path: ../../data/medicanes/high_res_track/ianos.csv

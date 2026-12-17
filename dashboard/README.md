@@ -1,75 +1,51 @@
-# Medicane ocean response explorer
+# Datacube viewer
 
-Static web dashboard to explore the 4DMED-Sea fields along a storm track. It reads the
-products written by Section 1.4 of the notebook (`outputs/<storm>/`). Only the optional
-depth slice of the 3D view needs the remote datacube, once, at export time.
+A static web page (no build step, no server code) that explores the cubes of `cubes/`: a map, plots of
+several levels, a 3-D cube with movable slices, and sections and time series at a point. The cubes are
+built by the `datacube` package at the root of the repository, from any data it reads.
 
 ## Run
 
 ```bash
-# 1. convert the notebook products of a storm (needs xarray, netcdf4, pandas; cmocean optional)
-python dashboard/export_data.py outputs/ianos
-
-# 1b. optional: every depth level, for the movable depth slice of the 3D cube
-#     (downloads a few GB from the remote cube; also needs zarr, dask, fsspec, aiohttp)
-python dashboard/export_cube.py outputs/ianos
-
-# 1c. optional: "Validation" tab (4DMED-Sea against Argo profiles); needs the outputs of
-#     validation/validate_insitu.py in outputs/ianos/validation/
-python dashboard/export_validation.py outputs/ianos
-
-# 2. serve the folder and open http://localhost:8000
-python -m http.server -d dashboard 8000
+python -m datacube demo              # from the root of the repository: a synthetic cube
+python -m datacube serve             # http://localhost:8000
 ```
 
-Exporting another storm adds it to `data/index.json`; a storm selector then appears in the
-header.
+Any static server of this folder works too (`python -m http.server` here). Opening `index.html` as a
+file does not: the browser refuses to load the cubes from `file://`.
 
-Links can open a given view: `?storm=<id>`, `?tab=map|levels|cube|validation`, `?var=temperature|salinity|density|chlorophyll|speed_geo`.
-
-## Another storm
-
-```bash
-# same code as Sections 0-1 of the notebook, run for another track (downloads from the remote cubes)
-python dashboard/process_storm.py Apollo data/medicanes/low_res_track/Apollo.csv
-python dashboard/export_data.py outputs/apollo
-```
-
-The 4DMED cube covers 2016-01-01 to 2022-08-01, so later storms (e.g. Helios, February 2023)
-cannot be processed.
-
-## Online
-
-`.github/workflows/pages.yml` publishes this folder to GitHub Pages on every push to `main`
-(one-time setup: repository Settings → Pages → Source: *GitHub Actions*). The data in
-`dashboard/data/` must be committed for the published site to show it, except the cube files
-(`cube_*.bin.gz`, ~400 MB per storm): the workflow runs `export_cube.py` for the storms listed in
-its `CUBE_STORMS` (Ianos; a Pages site may not exceed 1 GB) and caches them between runs.
+URL parameters: `?cube=<id>` (the cube shown first), `&var=<variable>`, `&tab=map|levels|cube`.
 
 ## What is on screen
 
 | Area | Content |
 |---|---|
-| **Layers** (left) | variables (tick = level plots and sections, click the name = map layer), the three depth levels, value / change since the first date, averaging box (1, 9, 25 pixels), selected pixel, map layers |
-| **Map** tab | OpenStreetMap + 4DMED field, storm track, storm position (cross), selected pixel and its averaging box. Click to select the nearest track pixel; the status bar gives the value under the cursor |
-| **Level plots** tab | one map per selected variable and depth level |
-| **3D cube** tab | all exported depth levels (3–100 m) as stacked layers and the along-track section as a curtain, for the variable chosen in its toolbar (the same as on the map), with the mixed-layer depth, the storm position and the pixels crossed that day drawn on the section. After `export_cube.py`, three sliders cut the full cube (3–150 m) with movable planes (white frames): a **depth slice** (horizontal), a **latitude slice** (vertical, west–east) and a **longitude slice** (vertical, south–north); follows the date, track time, pixel and averaging box live. Drag to rotate, scroll to zoom, click the section to select a pixel |
-| **Validation** tab | shown when `validation.json` exists for the storm. Error statistics of 4DMED-Sea against Argo profiles (table and curves by depth, for all profiles or for those near the track before / after the storm), the selected Argo profile against the collocated 4DMED-Sea profile (temperature, salinity, density, chlorophyll, mixed-layer depth), and the change after − before the storm in Argo against 4DMED-Sea. The Argo profiles are also a map layer (large dots: profiles of the selected date); click one to open it in the tab |
-| **Vertical sections** (right) | along the track for the selected date · time evolution of the selected pixel · along the track with each profile on its passage day |
-| **Bottom bar** | 4DMED date player and track-time player (the date follows the track when locked), each with a random-jump button |
+| **Header** | title of the cube, menu of the cubes (when there are several), buttons to show or hide the side panels |
+| **Layers** (left) | the dataset (extent, period, source, processing notes) · variables (tick = level plots and sections, click the name = map layer) · up to three levels, each movable to any level of the cube · *Value* or *Change since* the first time step · vertical axis of the cube and sections: *Levels* or *Time* · selected point, movable cell by cell · map layers and field opacity |
+| **Map** tab | OpenStreetMap and the field of the map layer at the level and time shown, the extent of the data, the paths given at the build with the position at the time shown, the selected point and its west–east and south–north lines. Click to select a point; the status bar gives the value under the cursor |
+| **Level plots** tab | one map per selected variable and level |
+| **3D cube** tab | the levels of the cube as stacked layers and three movable slices (white frames): latitude (west–east), longitude (south–north) and level (or time step). With *time* as the vertical axis, the cube is longitude × latitude × time, for a cube without depth or for one level. Drag to rotate, scroll to zoom, click a slice or a layer to select a point |
+| **Sections** (right) | west–east and south–north sections through the selected point · the column at the point over time · the time series at the point and level |
+| **Bottom bar** | time and level players, each with a random-jump button |
 
-White lines on the sections are the mixed-layer depth (solid) and, for chlorophyll, the
-deep chlorophyll maximum (dotted). When *Velocities* is shown on the map or in the level plots,
-arrows give the current direction (one every 6 grid cells, length proportional to the speed).
+Panels can be resized by dragging their edges; the layout is remembered by the browser.
 
 ## Files
 
-- `export_data.py` — NetCDF → `data/<storm>/` (`meta.json` + gzipped 16-bit arrays, 4095 levels
-  between each variable's min and max; a display product, not an archive)
-- `process_storm.py` — runs the notebook's Sections 0–1 for another storm → `outputs/<storm>/`
-- `export_cube.py` — remote datacube → `data/<storm>/cube_<var>_t<i>.bin.gz`, all depths, one file
-  per variable and date, loaded on demand
-- `export_validation.py` — `outputs/<storm>/validation/` → `data/<storm>/validation.json` and
-  `validation.bin.gz` (float32 profiles), read by the Validation tab
-- `index.html`, `style.css`, `app.js`, `cube3d.js`, `validation.js` — the app, no build step
+- `index.html`, `style.css`, `app.js` (map, level plots, sections, panels), `cube3d.js` (3-D cube)
 - `vendor/` — Leaflet 1.9.4, three.js r160
+- `cubes/` — written by `python -m datacube`, not committed:
+  - `index.json` — the list of the cubes, in the order of the menu
+  - `<id>/meta.json` — grid, times, levels, variables (label, units, colour scale, range), paths, notes
+  - `<id>/<variable>_t<i>.bin.gz` — one file per variable and time step, loaded on demand
+
+## Data format
+
+`<variable>_t<i>.bin.gz` is a gzip of little-endian `uint16` values in the order `[level][lat][lon]`
+(latitude and longitude increasing). Each value is a level from 0 to 4095 between the `min` and `max` of
+the variable in `meta.json`, linear, or in `log10` when `log` is true; 65535 is no data. Along each row
+the values are stored as differences from the previous one (modulo 65536), which gzip compresses
+better. This is a display product, about 1/4000 of the range: keep the cube saved with `--save` for
+analysis.
+
+The browser keeps at most about 1.2 GB of decoded data and forgets the oldest time steps beyond it.

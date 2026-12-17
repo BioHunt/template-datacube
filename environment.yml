@@ -1,4 +1,6 @@
-name: medicane
+# Environment of the notebooks, of the datacube package and of the CWL image (repo2docker reads it,
+# then postBuild installs the package). Locally: conda env create -f environment.yml
+name: datacube
 channels:
   - conda-forge
 dependencies:
@@ -12,14 +14,16 @@ dependencies:
   - fsspec
   - aiohttp
   - requests
+  - s3fs
   - netcdf4
-  - pystac
+  - h5netcdf
+  - cfgrib
+  - rioxarray
+  - pyproj
+  - pyarrow
   - matplotlib>=3.8
   - cmocean
-  - gsw
-  - panel>=1.4
-  - holoviews>=1.19
-  - bokeh>=3.4
   - jupyterlab
   - ipykernel
-  - jupyter_bokeh
+  - pip
+  - setuptools>=64

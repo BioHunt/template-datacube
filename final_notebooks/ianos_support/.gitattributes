@@ -1,4 +1,0 @@
-# Preserve exact scientific snapshots and their SHA-256 on every platform.
-/ianos.csv -text whitespace=cr-at-eol
-/ianos_CL7_full_track.csv -text whitespace=cr-at-eol
-/sebastianelli2026_rmw.csv -text whitespace=cr-at-eol

@@ -1,0 +1,12 @@
+# Job of cwl/build_cube_for_cwl.cwl on a file of yours (cwltool stages it into the container).
+#   cwltool --outdir results cwl/build_cube_for_cwl.cwl cwl/jobs/example_file.yml
+# The MCP tool cwl_job writes such a file for you.
+SOURCE_FILE:
+  class: File
+  path: ../../data/my_data.nc          # relative to this file
+CUBE_ID: my_cube
+TITLE: My data
+VARIABLES: thetao,so                   # optional; default: every numeric variable
+BBOX: -6,30,37,46                      # optional: west,south,east,north
+TIME_RANGE: 2024-01-01,2024-03-31      # optional
+MAX_CELLS: 500
